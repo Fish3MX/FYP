@@ -1,0 +1,95 @@
+"""Minimal AirSim flight-control baseline for the existing OpenUAV map.
+
+This deliberately does not use the old ``runs`` artifacts and does not move the
+vehicle after takeoff.  The only pose reset is the safe starting pose before
+API control is enabled.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import airsim
+
+
+def vec(v: airsim.Vector3r) -> dict[str, float]:
+    return {"x": float(v.x_val), "y": float(v.y_val), "z": float(v.z_val)}
+
+
+def pose_dict(pose: airsim.Pose) -> dict:
+    return {"position": vec(pose.position), "orientation": {
+        "w": float(pose.orientation.w_val), "x": float(pose.orientation.x_val),
+        "y": float(pose.orientation.y_val), "z": float(pose.orientation.z_val),
+    }}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--vehicle", default="Drone_1")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=41451)
+    ap.add_argument("--start-z", type=float, default=-8.0)
+    ap.add_argument("--waypoint-x", type=float, default=4.0)
+    ap.add_argument("--waypoint-y", type=float, default=0.0)
+    ap.add_argument("--waypoint-z", type=float, default=-8.0)
+    ap.add_argument("--timeout", type=float, default=30.0)
+    args = ap.parse_args()
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = Path("runs") / f"flight_control_smoke_{stamp}"
+    out_dir.mkdir(parents=True, exist_ok=False)
+    result = {"status": "failed", "vehicle": args.vehicle, "started_utc": stamp,
+              "start_pose": None, "waypoint": {"x": args.waypoint_x,
+              "y": args.waypoint_y, "z": args.waypoint_z}, "samples": [],
+              "error": None}
+
+    client = airsim.MultirotorClient(ip=args.host, port=args.port)
+    try:
+        client.confirmConnection()
+        start = airsim.Pose(airsim.Vector3r(0, 0, args.start_z), airsim.to_quaternion(0, 0, 0))
+        # Required before API control: recover from the known bad initial state.
+        client.simSetVehiclePose(start, ignore_collision=True, vehicle_name=args.vehicle)
+        result["start_pose"] = pose_dict(start)
+        client.enableApiControl(True, vehicle_name=args.vehicle)
+        client.armDisarm(True, vehicle_name=args.vehicle)
+        client.takeoffAsync(vehicle_name=args.vehicle).join()
+        client.moveToZAsync(args.start_z, 1.0, vehicle_name=args.vehicle).join()
+        client.moveToPositionAsync(args.waypoint_x, args.waypoint_y,
+                                   args.waypoint_z, 1.0,
+                                   vehicle_name=args.vehicle).join()
+
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            state = client.getMultirotorState(vehicle_name=args.vehicle)
+            collision = client.simGetCollisionInfo(vehicle_name=args.vehicle)
+            p = state.kinematics_estimated.position
+            result["samples"].append({"t": time.time(), "position": vec(p),
+                "landed_state": str(state.landed_state),
+                "collision": bool(collision.has_collided),
+                "collision_object": collision.object_name})
+            if abs(p.x_val - args.waypoint_x) < 1.0 and abs(p.y_val - args.waypoint_y) < 1.0:
+                result["status"] = "passed" if not collision.has_collided else "failed_collision"
+                break
+            time.sleep(0.25)
+        else:
+            result["status"] = "failed_timeout"
+    except Exception as exc:  # preserve the failure in the run artifact
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        try:
+            client.armDisarm(False, vehicle_name=args.vehicle)
+            client.enableApiControl(False, vehicle_name=args.vehicle)
+        except Exception:
+            pass
+        result["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        (out_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(json.dumps({"status": result["status"], "result": str(out_dir / "result.json")}, indent=2))
+    return 0 if result["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

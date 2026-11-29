@@ -36,6 +36,8 @@ def main() -> int:
     ap.add_argument("--waypoint-z", type=float, default=-8.0)
     ap.add_argument("--speed", type=float, default=2.0)
     ap.add_argument("--out", type=Path, default=Path("runs/minimal_flight_1"))
+    ap.add_argument("--direct", action="store_true",
+                    help="skip takeoffAsync; command motion from the safe pose")
     args = ap.parse_args()
 
     client = airsim.MultirotorClient(port=args.port)
@@ -58,12 +60,22 @@ def main() -> int:
     error = None
     try:
         client.enableApiControl(True, vehicle_name=args.vehicle)
+        print("api control enabled", flush=True)
         client.armDisarm(True, vehicle_name=args.vehicle)
-        client.takeoffAsync(timeout_sec=20, vehicle_name=args.vehicle).join()
+        print("armed", flush=True)
+        if not args.direct:
+            print("takeoff started", flush=True)
+            client.takeoffAsync(timeout_sec=20, vehicle_name=args.vehicle).join()
+            print("takeoff completed", flush=True)
+        else:
+            print("direct mode: skipping takeoffAsync", flush=True)
         airborne = True
+        print("moving to altitude", flush=True)
         client.moveToZAsync(args.start_z, args.speed, vehicle_name=args.vehicle).join()
+        print("moving to waypoint", flush=True)
         client.moveToPositionAsync(args.waypoint_x, args.waypoint_y, args.waypoint_z,
                                     args.speed, vehicle_name=args.vehicle).join()
+        print("waypoint reached", flush=True)
         client.hoverAsync(vehicle_name=args.vehicle).join()
         final = pos(client.getMultirotorState(vehicle_name=args.vehicle))
         path.append(final)
