@@ -47,8 +47,9 @@ def main() -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path("runs") / f"minimal_target_task_{stamp}"
     out_dir.mkdir(parents=True, exist_ok=False)
+    target_name = f"LLM_Target_Cube_{stamp}"
     result = {"status": "failed", "phase": "created", "vehicle": args.vehicle,
-              "target_name": "LLM_Target_Cube", "target_asset": "Cube",
+              "target_name": target_name, "target_asset": "Cube",
               "waypoint": {"x": args.x, "y": args.y, "z": args.z},
               "target_pose": None, "final_position": None,
               "target_distance": None, "collision": None, "collision_object": "",
@@ -59,12 +60,13 @@ def main() -> int:
         client.confirmConnection()
         target_pose = airsim.Pose(airsim.Vector3r(args.x, args.y, args.z), airsim.to_quaternion(0, 0, 0))
         result["phase"] = "spawn_target"
-        client.simDestroyObject("LLM_Target_Cube")
-        spawned = client.simSpawnObject("LLM_Target_Cube", "Cube", target_pose,
+        # Use a fresh name.  Destroying a missing object before spawning can
+        # block on some UE/AirSim builds, so cleanup is intentionally deferred.
+        spawned = client.simSpawnObject(target_name, "Cube", target_pose,
                                         airsim.Vector3r(1, 1, 1), False)
         if not spawned:
             raise RuntimeError("simSpawnObject returned false")
-        actual_target = client.simGetObjectPose("LLM_Target_Cube")
+        actual_target = client.simGetObjectPose(target_name)
         result["target_pose"] = xyz(actual_target.position)
 
         result["phase"] = "fly_to_target"
@@ -83,7 +85,7 @@ def main() -> int:
         result["collision_object"] = collision.object_name
         result["phase"] = "evaluated"
         result["status"] = "passed" if (d <= args.success_distance and not collision.has_collided) else "failed"
-    except Exception as exc:
+    except BaseException as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         try:
