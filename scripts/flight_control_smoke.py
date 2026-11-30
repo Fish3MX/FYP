@@ -31,7 +31,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--vehicle", default="Drone_1")
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=41451)
+    # ModernCityMap.sh selects settings/30001/settings.json.  Keep this
+    # default aligned with that launch configuration; --port still overrides it.
+    ap.add_argument("--port", type=int, default=30001)
     ap.add_argument("--start-z", type=float, default=-8.0)
     ap.add_argument("--waypoint-x", type=float, default=4.0)
     ap.add_argument("--waypoint-y", type=float, default=0.0)
@@ -42,26 +44,34 @@ def main() -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path("runs") / f"flight_control_smoke_{stamp}"
     out_dir.mkdir(parents=True, exist_ok=False)
-    result = {"status": "failed", "vehicle": args.vehicle, "started_utc": stamp,
+    result = {"status": "failed", "phase": "created", "vehicle": args.vehicle, "started_utc": stamp,
               "start_pose": None, "waypoint": {"x": args.waypoint_x,
               "y": args.waypoint_y, "z": args.waypoint_z}, "samples": [],
               "error": None}
 
     client = airsim.MultirotorClient(ip=args.host, port=args.port)
     try:
+        result["phase"] = "confirm_connection"
         client.confirmConnection()
+        result["phase"] = "set_start_pose"
         start = airsim.Pose(airsim.Vector3r(0, 0, args.start_z), airsim.to_quaternion(0, 0, 0))
         # Required before API control: recover from the known bad initial state.
         client.simSetVehiclePose(start, ignore_collision=True, vehicle_name=args.vehicle)
         result["start_pose"] = pose_dict(start)
+        result["phase"] = "enable_api"
         client.enableApiControl(True, vehicle_name=args.vehicle)
+        result["phase"] = "arm"
         client.armDisarm(True, vehicle_name=args.vehicle)
+        result["phase"] = "takeoff"
         client.takeoffAsync(vehicle_name=args.vehicle).join()
+        result["phase"] = "hold_start_height"
         client.moveToZAsync(args.start_z, 1.0, vehicle_name=args.vehicle).join()
+        result["phase"] = "move_waypoint"
         client.moveToPositionAsync(args.waypoint_x, args.waypoint_y,
                                    args.waypoint_z, 1.0,
                                    vehicle_name=args.vehicle).join()
 
+        result["phase"] = "sample_state"
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
             state = client.getMultirotorState(vehicle_name=args.vehicle)
@@ -77,6 +87,7 @@ def main() -> int:
             time.sleep(0.25)
         else:
             result["status"] = "failed_timeout"
+        result["phase"] = "finished"
     except Exception as exc:  # preserve the failure in the run artifact
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:

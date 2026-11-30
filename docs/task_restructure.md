@@ -4,7 +4,7 @@
 
 ## 阶段 1：飞控基线（当前）
 
-运行 `python scripts/flight_control_smoke.py`。脚本只在 API 控制前调用一次 `simSetVehiclePose`，将 `Drone_1` 放在 NED `z=-8`，随后执行解锁、起飞、固定航点和位置/碰撞采样。每次运行写入新的 `runs/flight_control_smoke_<UTC>/result.json`。
+使用 `ModernCityMap.sh -settings=.../settings/30001/settings.json` 启动时，运行 `python scripts/flight_control_smoke.py`（默认 RPC 端口为 30001；其他配置可用 `--port` 覆盖）。脚本只在 API 控制前调用一次 `simSetVehiclePose`，将 `Drone_1` 放在 NED `z=-8`，随后执行解锁、起飞、固定航点和位置/碰撞采样。每次运行写入新的 `runs/flight_control_smoke_<UTC>/result.json`。
 
 通过条件：状态为 `passed`，到达误差小于 1 m，且全过程没有碰撞。失败时先根据 JSON 判断是连接、初始化、航点超时还是碰撞，不进入后续阶段。
 
