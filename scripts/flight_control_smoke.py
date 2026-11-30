@@ -34,10 +34,12 @@ def main() -> int:
     # ModernCityMap.sh selects settings/30001/settings.json.  Keep this
     # default aligned with that launch configuration; --port still overrides it.
     ap.add_argument("--port", type=int, default=30001)
-    ap.add_argument("--start-z", type=float, default=-8.0)
+    ap.add_argument("--start-z", type=float, default=0.0)
+    ap.add_argument("--set-pose", action="store_true",
+                    help="explicitly teleport to (0, 0, --start-z); default uses settings.json pose")
     ap.add_argument("--waypoint-x", type=float, default=4.0)
     ap.add_argument("--waypoint-y", type=float, default=0.0)
-    ap.add_argument("--waypoint-z", type=float, default=-8.0)
+    ap.add_argument("--waypoint-z", type=float, default=-3.0)
     ap.add_argument("--timeout", type=float, default=30.0)
     args = ap.parse_args()
 
@@ -53,11 +55,19 @@ def main() -> int:
     try:
         result["phase"] = "confirm_connection"
         client.confirmConnection()
-        result["phase"] = "set_start_pose"
-        start = airsim.Pose(airsim.Vector3r(0, 0, args.start_z), airsim.to_quaternion(0, 0, 0))
-        # Required before API control: recover from the known bad initial state.
-        client.simSetVehiclePose(start, ignore_collision=True, vehicle_name=args.vehicle)
-        result["start_pose"] = pose_dict(start)
+        result["phase"] = "read_configured_pose"
+        if args.set_pose:
+            start = airsim.Pose(airsim.Vector3r(0, 0, args.start_z), airsim.to_quaternion(0, 0, 0))
+            client.simSetVehiclePose(start, ignore_collision=True, vehicle_name=args.vehicle)
+            result["start_pose"] = pose_dict(start)
+        else:
+            # Let AirSim use the X/Y/Z pose from settings.json.
+            result["start_pose"] = pose_dict(client.simGetVehiclePose(vehicle_name=args.vehicle))
+        initial_collision = client.simGetCollisionInfo(vehicle_name=args.vehicle)
+        result["initial_collision"] = {
+            "has_collided": bool(initial_collision.has_collided),
+            "object_name": initial_collision.object_name,
+        }
         result["phase"] = "enable_api"
         client.enableApiControl(True, vehicle_name=args.vehicle)
         result["phase"] = "arm"
@@ -65,7 +75,8 @@ def main() -> int:
         result["phase"] = "takeoff"
         client.takeoffAsync(vehicle_name=args.vehicle).join()
         result["phase"] = "hold_start_height"
-        client.moveToZAsync(args.start_z, 1.0, vehicle_name=args.vehicle).join()
+        if args.set_pose:
+            client.moveToZAsync(args.start_z, 1.0, vehicle_name=args.vehicle).join()
         result["phase"] = "move_waypoint"
         client.moveToPositionAsync(args.waypoint_x, args.waypoint_y,
                                    args.waypoint_z, 1.0,
@@ -91,7 +102,8 @@ def main() -> int:
             time.sleep(0.25)
         else:
             result["status"] = "failed_timeout"
-        result["phase"] = "finished"
+        if result["phase"] != "collision_detected":
+            result["phase"] = "finished"
     except Exception as exc:  # preserve the failure in the run artifact
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
