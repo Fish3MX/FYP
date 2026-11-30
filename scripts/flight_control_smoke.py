@@ -81,8 +81,12 @@ def main() -> int:
                 "landed_state": str(state.landed_state),
                 "collision": bool(collision.has_collided),
                 "collision_object": collision.object_name})
+            if collision.has_collided:
+                result["status"] = "failed_collision"
+                result["phase"] = "collision_detected"
+                break
             if abs(p.x_val - args.waypoint_x) < 1.0 and abs(p.y_val - args.waypoint_y) < 1.0:
-                result["status"] = "passed" if not collision.has_collided else "failed_collision"
+                result["status"] = "passed"
                 break
             time.sleep(0.25)
         else:
