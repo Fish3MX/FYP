@@ -45,7 +45,11 @@ def main():
             generated = Path(json.loads(proc.stdout)["result"])
             report["stages"]["scene_build"] = {"status": "passed", "artifact": str(out / "generated_objects.json")}
         except BaseException as exc:
-            report.update(fail("scene_build", exc)); report["stages"]["scene_build"] = report.copy(); (out / "pipeline_result.json").write_text(json.dumps(report, indent=2), encoding="utf-8"); print(json.dumps(report, indent=2)); return 1
+            error = fail("scene_build", exc)
+            report.update({k: v for k, v in error.items() if k != "traceback"})
+            report["stages"]["scene_build"] = {"status": "failed", "error_type": type(exc).__name__, "error": str(exc)}
+            report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+            (out / "pipeline_result.json").write_text(json.dumps(report, indent=2), encoding="utf-8"); print(json.dumps(report, indent=2)); return 1
     if args.skip_nav:
         report["stages"]["navigation"] = {"status": "skipped"}
     else:
