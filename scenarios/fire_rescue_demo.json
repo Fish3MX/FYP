@@ -1,0 +1,18 @@
+{
+  "task": {
+    "instruction": "找到火源并飞到火源附近",
+    "type": "target_navigation"
+  },
+  "drone": {"vehicle": "Drone_1", "start": "settings"},
+  "target": {
+    "name": "fire_target",
+    "asset": "Cube",
+    "position": {"x": 4.0, "y": 2.0, "z": -3.0},
+    "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    "physics_enabled": false
+  },
+  "obstacles": [],
+  "waypoints": [{"x": 4.0, "y": 2.0, "z": -3.0}],
+  "success_condition": {"target_distance_m": 1.0, "collision_free": true},
+  "metrics": ["success", "target_distance", "collision", "flight_time", "path_length"]
+}
