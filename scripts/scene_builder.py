@@ -16,7 +16,7 @@ def main():
     # includes the original city buildings and objects from earlier runs.
     occupied = []
     for existing_name in client.simListSceneObjects(".*"):
-        if re.search(r"Drone|Camera|Light|Sky|Sun|Weather|AirSim", existing_name, re.I):
+        if re.search(r"Drone|Camera|Light|Sky|Sun|Weather|AirSim|GroundModule|ReflectionCapture|PostProcess|NavMesh|Volume|WorldSettings", existing_name, re.I):
             continue
         try:
             ep = client.simGetObjectPose(existing_name).position
