@@ -1,48 +1,32 @@
-﻿#!/usr/bin/env python3
-"""Main pipeline: a sentence becomes an inspected, rendered scenario.
+#!/usr/bin/env python3
+"""Single entry point for the whole pipeline.
 
-Four stages, each one independently switchable so a failure can be attributed:
+Stages, each isolatable and each writing its own artifact:
 
-     stage 1  compile   natural language -> specification       (llm_compiler)
-     stage 2  verify    is it a usable test?                    (verifier)
-     stage 3  build     spawn the objects into AirSim           (scene_builder)
-     stage 4  render    place the drone, capture camera views   (this file)
+    spec       natural language or a file       -> task spec
+    validate   structural checks                -> list of errors
+    connect    AirSim client                    -> vehicle list
+    occupancy  scan existing geometry           -> blocked-space model
+    place      spawn target and obstacles       -> generated_objects.json
+    capture    photograph the placed scene      -> images/
+    fly        execute the route                -> evaluation.json
+    evaluate   aggregate the metrics            -> metrics.json
 
-Why the stages are switchable
------------------------------
-The chain touches a language model, a geometric reasoner and a game engine. If
-it is only ever run as one opaque command, any failure looks the same. The flags
-let you climb a ladder: check the script offline, then the builder with a known
-good spec, then rendering, and only then the model.
-
-Scene coupling
---------------
-Nothing here is bound to a particular map. The port, vehicle name and camera
-names come from a scene profile produced by `tools/onboard_scene.py`. Switching
-scenes means switching profiles, not editing code.
-
-What "empty scene" means here (and does not)
---------------------------------------------
-A packaged simulator map already contains thousands of objects. This pipeline
-adds generated objects on top of it. It cannot start from a blank world; that
-would need a separate UE project and a new package.
-
-Camera convention
------------------
-Cameras are bolted to the airframe and defined in the scene's settings.json, so
-orientation is controlled by yawing the vehicle rather than pitching it. The
-dedicated downward camera provides the overhead view, which keeps attitude at
-zero and avoids unnecessary physics.
+Design rules
+------------
+* **A failing stage never hides the others.** Every stage runs through
+  `src/pipeline.py`, which records status, error type, message and traceback in
+  `stages.jsonl` and in the final `pipeline_result.json`.
+* **Dependencies are explicit.** When a stage fails, the stages that need its
+  output are recorded as *skipped with a reason*, not silently omitted.
+* **The program does not assume open space.** Placement asks the occupancy model;
+  the flight stage refuses a route that is blocked on the ground.
 
 Usage
 -----
-    # Ladder, cheapest first
-    python scripts/main.py --request "fire in a two-storey flat" --offline --no-build
-    python scripts/main.py --spec specs/onboard_smoke.json --no-render
-    python scripts/main.py --spec specs/onboard_smoke.json \\
-        --scene-profile runs/onboard/profile_<scene>.json --no-verify
-    python scripts/main.py --request "a drone searching for a survivor" \\
-        --scene-profile runs/onboard/profile_<scene>.json
+    python scripts/main.py --spec specs/task_demo.json --port 30001
+    python scripts/main.py --request "find a red car on a street" --port 30001
+    python scripts/main.py --request "..." --offline --dry-run
 """
 from __future__ import annotations
 
@@ -51,273 +35,188 @@ import json
 import logging
 import math
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SRC_DIR = PROJECT_ROOT / "src"
-SCRIPTS_DIR = PROJECT_ROOT / "scripts"
-for _path in (SRC_DIR, SCRIPTS_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
+# scripts/ first so `scene_builder` and `task_spec` resolve here; src/ second for
+# the library modules that only exist there.
+for candidate in (PROJECT_ROOT / "scripts", PROJECT_ROOT / "src"):
+    if str(candidate) not in sys.path:
+        sys.path.insert(0, str(candidate))
 
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except (AttributeError, ValueError):
-        pass
-
-import llm_compiler  # noqa: E402
-import verifier  # noqa: E402
-from scene_spec import (  # noqa: E402
-    SceneSpec,
-    SpecError,
-    check_assets,
-    enu_to_ned,
-    load_spec,
-    parse_spec,
-    yaw_enu_to_ned,
-)
+from pipeline import Pipeline                      # noqa: E402
+from scene_occupancy import collect                # noqa: E402
+from task_spec import validate                     # noqa: E402
 
 LOG = logging.getLogger("main")
 
-# Bumping this string makes it obvious in the logs which version ran.
-VERSION = "0.3"
+DEFAULT_CAMERAS = ("FrontCamera", "DownCamera", "LeftCamera", "RightCamera")
 
-# Fallback camera mapping for the CityStreet scene, used when no scene profile
-# is supplied. A profile always wins, because camera names are scene-specific.
-CAMERAS: Dict[str, str] = {"0": "front", "1": "left", "2": "right", "3": "down"}
+# The occupancy model is not JSON-serialisable, so a stage cannot return it in
+# its payload. It is parked here for the stages that need it.
+_OCCUPANCY: Dict[str, Any] = {}
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 # --------------------------------------------------------------------------- #
-# Stage 1: compile
+# Stages
 # --------------------------------------------------------------------------- #
-def stage_compile(args, out_dir: Path) -> Optional[SceneSpec]:
-    """Produce a specification from a file, the template, or the model."""
+def resolve_spec(args, out_dir: Path) -> Dict[str, Any]:
+    """Return a task spec, from a file or from a natural-language request."""
     if args.spec:
-        LOG.info("[stage 1] loading specification: %s", args.spec)
-        try:
-            return load_spec(args.spec)
-        except (SpecError, FileNotFoundError) as exc:
-            LOG.error("cannot load the specification: %s", exc)
-            return None
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        spec.setdefault("source", {})["resolved_from"] = str(args.spec)
+        return {"spec": spec, "origin": f"file:{args.spec}"}
+
+    if not args.request:
+        raise ValueError("either --spec or --request is required")
+
+    import llm_compiler
+    from scene_spec import parse_spec
+    from spec_convert import scene_to_task
 
     if args.offline:
-        LOG.info("[stage 1] offline template (no model call)")
-        data = llm_compiler.template_spec(args.request)
-        try:
-            return parse_spec(data)
-        except SpecError as exc:
-            LOG.error("the template produced an invalid spec: %s", exc)
-            return None
+        scene_spec_dict = llm_compiler.template_spec(args.request)
+    else:
+        from llm_env import resolve_config
 
-    LOG.info("[stage 1] compiling with the model")
-    from llm_env import resolve_config
-
-    config = resolve_config()
-    if not config.configured:
-        LOG.error(
-            "no API key. Put LLM_API_KEY in .env, or pass --offline or --spec."
-        )
-        return None
-
-    LOG.info("[stage 1] endpoint %s, model %s", config.base_url, config.model)
-    try:
-        return llm_compiler.compile_request(
+        config = resolve_config()
+        if not config.configured:
+            raise RuntimeError("no LLM_API_KEY configured; use --offline or --spec")
+        scene_spec = llm_compiler.compile_request(
             args.request,
             base_url=config.base_url,
             api_key=config.api_key,
             model=config.model,
             max_attempts=args.max_attempts,
-            temperature=args.temperature,
-            verify_geometry=not args.no_verify,
+            # On a real map the pure-geometry verifier cannot see the map's own
+            # buildings, so in-loop verification would reject valid scenes.
+            verify_geometry=False,
         )
-    except RuntimeError as exc:
-        LOG.error("compilation failed: %s", exc)
-        return None
+        scene_spec_dict = llm_compiler.spec_to_dict(scene_spec)
 
-
-# --------------------------------------------------------------------------- #
-# Stage 2: verify
-# --------------------------------------------------------------------------- #
-def stage_verify(spec: SceneSpec, args, out_dir: Path) -> bool:
-    """Verify geometry and persist the spec, unless verification is disabled."""
-    if args.no_verify:
-        LOG.warning("[stage 2] verification skipped (--no-verify)")
-        return True
-
-    LOG.info("[stage 2] geometric verification")
-    result = verifier.verify(spec)
-    print(result.summary())
-    print()
-
-    (out_dir / "verification.json").write_text(
-        json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    parsed = parse_spec(scene_spec_dict)
+    task = scene_to_task(parsed, drone_name=args.vehicle)
+    (out_dir / "scene_spec.json").write_text(
+        json.dumps(scene_spec_dict, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-
-    if not result.usable:
-        LOG.error("the scenario is not usable as a test; refusing to build")
-        for failure in result.failures:
-            LOG.error("  - %s", failure)
-        return False
-    return True
+    return {"spec": task, "origin": "offline-template" if args.offline else "llm"}
 
 
-# --------------------------------------------------------------------------- #
-# Shot list
-# --------------------------------------------------------------------------- #
-def structure_centroid_enu(spec: SceneSpec) -> Tuple[float, float, float]:
-    """Centre of the solid part of the scene, in world ENU metres."""
-    structures = [o for o in spec.objects if o.role == "structure"]
-    if not structures:
-        return (0.0, 0.0, 2.0)
-    xs, ys, zs = [], [], []
-    for obj in structures:
-        x, y, z = spec.world_position_enu(obj)
-        xs.append(x)
-        ys.append(y)
-        zs.append(z)
-    return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (min(zs) + max(zs)) / 2)
+def make_client(host: str, port: int):
+    import airsim
+
+    client = airsim.MultirotorClient(ip=host, port=port)
+    client.confirmConnection()
+    return client
 
 
-def shot_list(spec: SceneSpec) -> List[Dict[str, Any]]:
-    """Vantage points, each a position plus the point the nose should face."""
-    cx, cy, cz = structure_centroid_enu(spec)
-    spawn = spec.world_spawn_enu() or (cx - 30.0, cy, 8.0)
+def capture_stage(spec: Dict[str, Any], client, cameras: Sequence[str],
+                  out_dir: Path) -> Dict[str, Any]:
+    """Photograph the target from two vantage points."""
+    import airsim
 
-    return [
-        {
-            "label": "01_spawn_view",
-            "pos": spawn,
-            "look_at": (cx, cy, cz),
-            "note": "the declared start pose, facing the building",
-        },
-        {
-            "label": "02_approach",
-            "pos": (cx - 22.0, cy - 12.0, max(cz + 10.0, 8.0)),
-            "look_at": (cx, cy, cz),
-            "note": "three-quarter approach, best overview",
-        },
-        {
-            "label": "03_overhead",
-            "pos": (cx, cy, cz + 26.0),
-            "look_at": (cx, cy, cz),
-            "note": "top-down; the down-facing camera does the work",
-        },
+    target = spec["target"]["position"]
+    start = spec.get("start") or target
+    vehicle = spec.get("drone_name", "Drone_1")
+
+    def yaw_towards(origin: Dict[str, float], goal: Dict[str, float]) -> float:
+        north = goal["x"] - origin["x"]
+        east = goal["y"] - origin["y"]
+        return math.degrees(math.atan2(east, north))     # NED: 0 = north, clockwise
+
+    poses = [
+        ("01_start_view", dict(start)),
+        ("02_side_view", {
+            "x": target["x"] - 18.0,
+            "y": target["y"] - 18.0,
+            "z": target["z"] - 8.0,     # 8 m above the target (NED z is down)
+        }),
     ]
 
-
-def heading_enu_deg(from_enu: Sequence[float], to_enu: Sequence[float]) -> float:
-    """Compass-style heading in the ENU frame, degrees CCW from east."""
-    dx = to_enu[0] - from_enu[0]
-    dy = to_enu[1] - from_enu[1]
-    return math.degrees(math.atan2(dy, dx))
-
-
-# --------------------------------------------------------------------------- #
-# Stage 3: build
-# --------------------------------------------------------------------------- #
-def stage_build(spec: SceneSpec, args) -> bool:
-    """Spawn every object and confirm the assets exist first."""
-    import scene_builder  # lazy: this module imports airsim
-
-    try:
-        client = scene_builder.connect(args.port, args.vehicle)
-    except RuntimeError as exc:
-        LOG.error("[stage 3] %s", exc)
-        return False
-
-    try:
-        available = list(client.simListAssets())
-    except Exception as exc:  # noqa: BLE001
-        LOG.error("[stage 3] cannot read the asset list: %s", exc)
-        return False
-
-    missing = check_assets(spec, available)
-    if missing:
-        LOG.error("[stage 3] these assets do not exist in this scene:")
-        for name in missing:
-            LOG.error("  - %s", name)
-        return False
-
-    LOG.info("[stage 3] building %d objects", len(spec.objects))
-    scene_builder.cleanup(client, spec, args.prefix)
-    report = scene_builder.spawn_all(client, spec, args.prefix)
-
-    if report["failed"]:
-        LOG.error("[stage 3] %d object(s) failed to spawn", len(report["failed"]))
-        for entry in report["failed"]:
-            LOG.error("  - %s (%s): %s", entry["id"], entry["asset"], entry["error"])
-        return False
-
-    LOG.info("[stage 3] all %d objects spawned", len(report["spawned"]))
-    return True
-
-
-# --------------------------------------------------------------------------- #
-# Stage 4: render
-# --------------------------------------------------------------------------- #
-def stage_render(
-    spec: SceneSpec, args, out_dir: Path, cameras: Dict[str, str]
-) -> List[Dict[str, Any]]:
-    """Place the vehicle at each vantage point and capture every camera."""
-    import airsim
-    import scene_builder
-
-    client = scene_builder.connect(args.port, args.vehicle)
-
-    rendered: List[Dict[str, Any]] = []
-
-    for shot in shot_list(spec):
-        label = shot["label"]
-        shot_dir = out_dir / "images" / label
-        shot_dir.mkdir(parents=True, exist_ok=True)
-
-        yaw_ned = math.radians(
-            yaw_enu_to_ned(heading_enu_deg(shot["pos"], shot["look_at"]))
+    written: List[Dict[str, Any]] = []
+    for label, pose in poses:
+        yaw = math.radians(yaw_towards(pose, target))
+        client.simSetVehiclePose(
+            airsim.Pose(airsim.Vector3r(pose["x"], pose["y"], pose["z"]),
+                        airsim.to_quaternion(0.0, 0.0, yaw)),
+            ignore_collision=True, vehicle_name=vehicle,
         )
-        x, y, z = enu_to_ned(shot["pos"])
-
-        pose = airsim.Pose(
-            airsim.Vector3r(x, y, z),
-            airsim.to_quaternion(0.0, 0.0, yaw_ned),
-        )
-        client.simSetVehiclePose(pose, ignore_collision=True, vehicle_name=args.vehicle)
-
-        # Capture immediately: the vehicle is teleported, not flown, so any delay
-        # would let physics move it away from the intended vantage point.
         requests = [
-            airsim.ImageRequest(
-                camera_name=camera,
-                image_type=airsim.ImageType.Scene,
-                pixels_as_float=False,
-                compress=True,
-            )
+            airsim.ImageRequest(camera, airsim.ImageType.Scene, False, True)
             for camera in cameras
         ]
-        responses = client.simGetImages(requests, vehicle_name=args.vehicle)
-
-        entry: Dict[str, Any] = {
-            "label": label,
-            "note": shot["note"],
-            "pose_enu": list(shot["pos"]),
-            "look_at_enu": list(shot["look_at"]),
-            "images": [],
-        }
-
-        for (camera, view), response in zip(cameras.items(), responses):
+        responses = client.simGetImages(requests, vehicle_name=vehicle)
+        shot_dir = out_dir / "images" / label
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        for camera, response in zip(cameras, responses):
             if response is None or len(response.image_data_uint8) == 0:
-                LOG.warning("[%s] camera %s returned no image", label, camera)
+                LOG.warning("[%s] camera %s returned nothing", label, camera)
                 continue
-            path = shot_dir / f"{view}.png"
+            path = shot_dir / f"{camera}.png"
             airsim.write_file(str(path), response.image_data_uint8)
-            entry["images"].append({"camera": camera, "view": view, "path": str(path)})
+            written.append({"label": label, "camera": camera, "path": str(path)})
 
-        LOG.info("[%s] %d views -> %s", label, len(entry["images"]), shot_dir)
-        rendered.append(entry)
+    if not written:
+        raise RuntimeError("no camera returned an image")
+    return {"images": written, "count": len(written)}
 
-    return rendered
+
+def evaluate_stage(out_dir: Path) -> Dict[str, Any]:
+    """Aggregate the flight result into a small metrics block."""
+    path = out_dir / "evaluation.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"no evaluation.json at {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    metrics: Dict[str, Any] = {
+        "success": data.get("status") == "passed",
+        "target_distance_m": data.get("target_distance"),
+        "distance_limit_m": data.get("distance_limit_m"),
+        "collision": data.get("collision"),
+        "collision_object": data.get("collision_object", ""),
+        "path_length_m": data.get("path_length_m"),
+        "flight_seconds": data.get("flight_seconds"),
+        "waypoints_reached": data.get("waypoints_reached"),
+        "route_checks_failed": [
+            check["check"] for check in data.get("checks", [])
+            if check.get("status") == "failed"
+        ],
+    }
+
+    route = data.get("route") or []
+    target = (data.get("target") or {}).get("position")
+    if route and target and data.get("path_length_m"):
+        straight = math.dist(
+            (float(route[0].get("x", 0)), float(route[0].get("y", 0)), float(route[0].get("z", 0))),
+            (float(target["x"]), float(target["y"]), float(target["z"])),
+        )
+        if straight > 1e-6:
+            metrics["straight_line_m"] = round(straight, 2)
+            metrics["path_efficiency"] = round(straight / float(data["path_length_m"]), 3)
+
+    (out_dir / "metrics.json").write_text(
+        json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return metrics
+
+
+def scan_occupancy(client, out_dir: Path) -> Dict[str, Any]:
+    """Scan the scene and park the model for later stages."""
+    model = collect(client)
+    (out_dir / "occupancy.json").write_text(
+        json.dumps(model.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    summary = model.summary()
+    if summary["entities"] == 0:
+        raise RuntimeError("occupancy scan found no physical entities; check filters")
+    _OCCUPANCY["model"] = model
+    return summary
 
 
 # --------------------------------------------------------------------------- #
@@ -325,130 +224,223 @@ def stage_render(
 # --------------------------------------------------------------------------- #
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description=(
-            "Closed loop: request -> specification -> verification -> scene -> images"
-        ),
+        description="One entry point: spec -> validate -> place -> capture -> fly -> score",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--request", default="", help="natural-language test request")
-    source.add_argument("--spec", default="", help="use an existing specification")
+    source.add_argument("--spec", default="", help="task spec JSON file")
+    source.add_argument("--request", default="", help="natural-language request")
 
-    parser.add_argument("--offline", action="store_true", help="template instead of a model")
-    parser.add_argument("--no-verify", action="store_true", help="skip geometric verification")
-    parser.add_argument(
-        "--no-build", action="store_true",
-        help="stop after verification; does not touch AirSim",
-    )
-    parser.add_argument(
-        "--no-render", action="store_true",
-        help="build the scene but do not capture images",
-    )
-    parser.add_argument("--port", type=int, default=30100)
+    parser.add_argument("--offline", action="store_true",
+                        help="use the deterministic template instead of the model")
+    parser.add_argument("--scene-profile", default="",
+                        help="profile JSON from tools/onboard_scene.py")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=30001)
     parser.add_argument("--vehicle", default="Drone_1")
-    parser.add_argument(
-        "--scene-profile", default="",
-        help="profile_*.json from tools/onboard_scene.py; sets port, "
-             "vehicle and camera names for this scene",
-    )
-    parser.add_argument("--prefix", default="gen")
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--clearance", type=float, default=1.0,
+                        help="extra margin when testing free space, metres")
+    parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--max-attempts", type=int, default=3)
-    parser.add_argument("--temperature", type=float, default=0.2)
-    parser.add_argument("--out", type=Path, default=None, help="output directory")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="stop after validation; do not touch the simulator")
+    parser.add_argument("--no-place", action="store_true")
+    parser.add_argument("--no-capture", action="store_true")
+    parser.add_argument("--no-fly", action="store_true")
+    parser.add_argument("--skip-route-check", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-    LOG.info("main v%s", VERSION)
 
-    if not args.request and not args.spec:
-        parser.error("one of --request or --spec is required")
+    out_dir = args.out or (Path("runs") / f"pipeline_{utc_stamp()}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_file = out_dir / "pipeline.log"
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    )
+    logging.getLogger().addHandler(file_handler)
 
-    # A scene profile carries the camera names, port and vehicle that this
-    # particular scene actually uses. Without one we fall back to the
-    # CityStreet defaults, which will produce empty images elsewhere.
-    cameras: Dict[str, str] = dict(CAMERAS)
+    pipe = Pipeline("llm_scene_navigation", out_dir)
+    LOG.info("output directory: %s", out_dir)
+
+    # ---- optional scene profile: cameras, asset whitelist, port, vehicle ----
+    cameras: Sequence[str] = DEFAULT_CAMERAS
+    allowed_assets: Optional[Sequence[str]] = None
     if args.scene_profile:
         import scene_profile
 
-        profile = scene_profile.load(args.scene_profile)
-        LOG.info("scene profile loaded:\n%s", profile.describe())
-        args.port = profile.port
-        args.vehicle = profile.vehicle
-        cameras = profile.pick_capture_cameras()
-        LOG.info("capture cameras: %s", list(cameras))
+        try:
+            profile = scene_profile.load(args.scene_profile)
+            allowed_assets = profile.assets or None
+            cameras = list(profile.pick_capture_cameras()) or list(DEFAULT_CAMERAS)
+            if args.port == parser.get_default("port"):
+                args.port = profile.port
+            if args.vehicle == parser.get_default("vehicle") and profile.vehicle:
+                args.vehicle = profile.vehicle
+            LOG.info(
+                "scene profile %s: port %s, %d assets, cameras %s",
+                profile.scene_id, args.port, profile.asset_count, list(cameras),
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("cannot load scene profile (%s); continuing without it", exc)
+
+    later_stages = ("connect", "occupancy", "place", "capture", "fly", "evaluate")
+
+    # ---- 1. spec ----
+    spec_result = pipe.stage("spec", lambda: resolve_spec(args, out_dir))
+    if not spec_result.ok:
+        for name in later_stages:
+            pipe.skip(name, "spec stage failed")
+        pipe.write()
+        pipe.print_summary()
+        return 1
+    spec = spec_result.payload["spec"]
+    (out_dir / "task_spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    # ---- 2. validate ----
+    def do_validate() -> Dict[str, Any]:
+        # Asset whitelist policy:
+        #   profile given -> validate against the scene's real asset list
+        #   no profile    -> structural checks only; the placement stage is the
+        #                    real gate, since without a profile there is no way
+        #                    to know what the scene exposes
+        whitelist = allowed_assets if allowed_assets else _assets_in(spec)
+        errors = validate(spec, whitelist)
+        if errors:
+            raise ValueError("; ".join(errors))
+        return {
+            "errors": [],
+            "assets_allowed": "scene-profile" if allowed_assets else "structural-only",
+            "objects": 1 + len(spec.get("obstacles", [])),
+            "waypoints": len(spec.get("waypoints", [])),
+        }
+
+    validate_result = pipe.stage("validate", do_validate)
+    if not validate_result.ok:
+        for name in later_stages:
+            pipe.skip(name, "spec validation failed")
+        pipe.write()
+        pipe.print_summary()
+        return 1
+
+    if args.dry_run:
+        for name in later_stages:
+            pipe.skip(name, "--dry-run")
+        pipe.write()
+        pipe.print_summary()
+        return 0
+
+    # ---- 3. connect ----
+    connect_result = pipe.stage("connect", lambda: _connect(args))
+    if not connect_result.ok:
+        for name in later_stages[1:]:
+            pipe.skip(name, "cannot connect to AirSim")
+        pipe.write()
+        pipe.print_summary()
+        return 1
+    client = connect_result.payload["client"]
+
+    # ---- 4. occupancy ----
+    occupancy_result = pipe.stage("occupancy", lambda: scan_occupancy(client, out_dir))
+    if not occupancy_result.ok:
+        for name in later_stages[2:]:
+            pipe.skip(name, "occupancy scan failed")
+        pipe.write()
+        pipe.print_summary()
+        return 1
+    occupancy = _OCCUPANCY["model"]
+
+    # ---- 5. place ----
+    if args.no_place:
+        pipe.skip("place", "--no-place")
     else:
-        LOG.warning(
-            "no --scene-profile given; using CityStreet camera names %s. "
-            "On another scene this yields empty images.",
-            list(cameras),
+        import scene_builder
+
+        place_result = pipe.stage(
+            "place",
+            lambda: scene_builder.build_scene(
+                spec, client, out_dir,
+                extra_clearance=args.clearance,
+                allowed_assets=allowed_assets,
+                occupancy=occupancy,
+            ),
+        )
+        if not place_result.ok:
+            for name in ("capture", "fly", "evaluate"):
+                pipe.skip(name, "scene placement failed")
+            pipe.write()
+            pipe.print_summary()
+            return 1
+
+    # ---- 6. capture (non-fatal) ----
+    if args.no_capture:
+        pipe.skip("capture", "--no-capture")
+    else:
+        pipe.stage("capture", lambda: capture_stage(spec, client, cameras, out_dir))
+
+    # ---- 7. fly ----
+    if args.no_fly:
+        pipe.skip("fly", "--no-fly")
+        pipe.skip("evaluate", "--no-fly")
+        pipe.write()
+        pipe.print_summary()
+        return 0 if not pipe.failed_stages() else 1
+
+    import navigation_task
+
+    generated_path = out_dir / "generated_objects.json"
+
+    def do_fly() -> Dict[str, Any]:
+        payload = json.loads(generated_path.read_text(encoding="utf-8"))
+        return navigation_task.run_task(
+            payload, client,
+            vehicle=args.vehicle, speed=args.speed, timeout=args.timeout,
+            occupancy=occupancy, extra_clearance=args.clearance,
+            check_route_first=not args.skip_route_check, out_dir=out_dir,
         )
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = args.out or (Path("runs") / f"render_{stamp}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    LOG.info("output directory: %s", out_dir)
+    fly_result = pipe.stage("fly", do_fly)
+    if not fly_result.ok:
+        pipe.skip("evaluate", "flight stage failed")
+    else:
+        pipe.stage("evaluate", lambda: evaluate_stage(out_dir))
 
-    # ---- stage 1 ----
-    spec = stage_compile(args, out_dir)
-    if spec is None:
-        return 1
+    summary_path = pipe.write()
+    pipe.print_summary()
+    print(f"\nartifacts: {out_dir}")
+    print(f"summary  : {summary_path}")
+    print(f"log      : {log_file}")
+    return 0 if not pipe.failed_stages() else 1
 
-    # ---- stage 2 ----
-    if not stage_verify(spec, args, out_dir):
-        return 1
 
-    (out_dir / "spec.json").write_text(
-        json.dumps(llm_compiler.spec_to_dict(spec), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    LOG.info("specification saved to %s", out_dir / "spec.json")
+def _assets_in(spec: Dict[str, Any]) -> List[str]:
+    """Every asset the spec references, used to skip the primitive whitelist.
 
-    if args.no_build:
-        LOG.info("--no-build given; stopping before AirSim")
-        print(spec.summary())
-        return 0
+    Without a scene profile there is no way to know what the scene exposes, so
+    structural checks run and the placement stage becomes the real gate (it
+    fails with the asset name if the simulator cannot spawn it).
+    """
+    names = {str((spec.get("target") or {}).get("asset", ""))}
+    for obstacle in spec.get("obstacles", []) or []:
+        names.add(str(obstacle.get("asset", "")))
+    names.discard("")
+    return sorted(names)
 
-    # ---- stage 3 ----
-    if not stage_build(spec, args):
-        return 2
 
-    if args.no_render:
-        LOG.info("--no-render given; stopping before capture")
-        return 0
-
-    # ---- stage 4 ----
-    LOG.info("[stage 4] rendering")
-    try:
-        rendered = stage_render(spec, args, out_dir, cameras)
-    except Exception as exc:  # noqa: BLE001
-        LOG.error("[stage 4] rendering failed: %s", exc)
-        if LOG.isEnabledFor(logging.DEBUG):
-            LOG.exception("traceback:")
-        return 3
-
-    report = {
-        "version": VERSION,
-        "generated_at": datetime.now().astimezone().isoformat(),
-        "request": args.request,
-        "spec_name": spec.name,
-        "objects": len(spec.objects),
-        "shots": rendered,
-    }
-    (out_dir / "render_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    total = sum(len(shot["images"]) for shot in rendered)
-    print()
-    LOG.info("done: %d images under %s", total, out_dir / "images")
-    for shot in rendered:
-        LOG.info("  %-14s %s", shot["label"], shot["note"])
-    return 0
+def _connect(args) -> Dict[str, Any]:
+    client = make_client(args.host, args.port)
+    return {"client": client, "vehicles": list(client.listVehicles()),
+            "port": args.port}
 
 
 if __name__ == "__main__":
