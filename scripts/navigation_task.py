@@ -55,6 +55,10 @@ def check_route(
     for label, position in points:
         north, east = float(position["x"]), float(position["y"])
         hits = occupancy.blockers(north, east, extra)
+        # The target center is intentionally occupied by the generated target
+        # itself. It must be excluded from route clearance checks; otherwise
+        # every valid target navigation task is rejected before takeoff.
+        hits = [entry for entry in hits if entry.name != target.get("name")]
         checks.append({
             "check": f"point_free:{label}",
             "status": "passed" if not hits else "failed",

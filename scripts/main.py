@@ -150,7 +150,6 @@ def capture_stage(spec: Dict[str, Any], client, cameras: Sequence[str],
     import airsim
 
     target = spec["target"]["position"]
-    start = spec.get("start") or target
     vehicle = spec.get("drone_name", "Drone_1")
 
     def yaw_towards(origin: Dict[str, float], goal: Dict[str, float]) -> float:
@@ -158,37 +157,49 @@ def capture_stage(spec: Dict[str, Any], client, cameras: Sequence[str],
         east = goal["y"] - origin["y"]
         return math.degrees(math.atan2(east, north))     # NED: 0 = north, clockwise
 
+    # Capture temporarily moves the vehicle. Restore the simulator pose before
+    # the flight stage, otherwise navigation would start from the last camera
+    # pose instead of the configured AirSim start position.
+    original_pose = client.simGetVehiclePose(vehicle_name=vehicle)
+    start_position = original_pose.position
+    start = {"x": float(start_position.x_val),
+             "y": float(start_position.y_val),
+             "z": float(start_position.z_val)}
+
+    # Both views use the real AirSim start position. The second view changes
+    # only yaw, so image capture cannot teleport the vehicle into a building
+    # while trying to stand beside the generated target.
     poses = [
         ("01_start_view", dict(start)),
-        ("02_side_view", {
-            "x": target["x"] - 18.0,
-            "y": target["y"] - 18.0,
-            "z": target["z"] - 8.0,     # 8 m above the target (NED z is down)
-        }),
+        ("02_target_direction_view", dict(start)),
     ]
 
     written: List[Dict[str, Any]] = []
-    for label, pose in poses:
-        yaw = math.radians(yaw_towards(pose, target))
-        client.simSetVehiclePose(
-            airsim.Pose(airsim.Vector3r(pose["x"], pose["y"], pose["z"]),
-                        airsim.to_quaternion(0.0, 0.0, yaw)),
-            ignore_collision=True, vehicle_name=vehicle,
-        )
-        requests = [
-            airsim.ImageRequest(camera, airsim.ImageType.Scene, False, True)
-            for camera in cameras
-        ]
-        responses = client.simGetImages(requests, vehicle_name=vehicle)
-        shot_dir = out_dir / "images" / label
-        shot_dir.mkdir(parents=True, exist_ok=True)
-        for camera, response in zip(cameras, responses):
-            if response is None or len(response.image_data_uint8) == 0:
-                LOG.warning("[%s] camera %s returned nothing", label, camera)
-                continue
-            path = shot_dir / f"{camera}.png"
-            airsim.write_file(str(path), response.image_data_uint8)
-            written.append({"label": label, "camera": camera, "path": str(path)})
+    try:
+        for label, pose in poses:
+            yaw = math.radians(yaw_towards(pose, target))
+            client.simSetVehiclePose(
+                airsim.Pose(airsim.Vector3r(pose["x"], pose["y"], pose["z"]),
+                            airsim.to_quaternion(0.0, 0.0, yaw)),
+                ignore_collision=True, vehicle_name=vehicle,
+            )
+            requests = [
+                airsim.ImageRequest(camera, airsim.ImageType.Scene, False, True)
+                for camera in cameras
+            ]
+            responses = client.simGetImages(requests, vehicle_name=vehicle)
+            shot_dir = out_dir / "images" / label
+            shot_dir.mkdir(parents=True, exist_ok=True)
+            for camera, response in zip(cameras, responses):
+                if response is None or len(response.image_data_uint8) == 0:
+                    LOG.warning("[%s] camera %s returned nothing", label, camera)
+                    continue
+                path = shot_dir / f"{camera}.png"
+                airsim.write_file(str(path), response.image_data_uint8)
+                written.append({"label": label, "camera": camera, "path": str(path)})
+    finally:
+        client.simSetVehiclePose(original_pose, ignore_collision=True,
+                                 vehicle_name=vehicle)
 
     if not written:
         raise RuntimeError("no camera returned an image")
@@ -231,6 +242,12 @@ def evaluate_stage(out_dir: Path) -> Dict[str, Any]:
     (out_dir / "metrics.json").write_text(
         json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    # A completed evaluation stage is different from a successful task.  The
+    # pipeline summary must expose collision, timeout, and preflight rejection
+    # as failures instead of reporting every returned JSON as PASS.
+    if not metrics["success"]:
+        reason = data.get("error") or data.get("status") or "task failed"
+        raise RuntimeError(f"navigation task failed: {reason}")
     return metrics
 
 
