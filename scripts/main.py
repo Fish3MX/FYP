@@ -66,10 +66,36 @@ def utc_stamp() -> str:
 # --------------------------------------------------------------------------- #
 # Stages
 # --------------------------------------------------------------------------- #
+def looks_like_scene_spec(spec: Dict[str, Any]) -> bool:
+    """Tell a scene spec (objects + origin) from a task spec (target.position).
+
+    Both formats are legitimate inputs: `tools/onboard_scene.py --emit-spec`
+    writes a scene spec, while hand-written task files use the flat form. The
+    entry point accepts either and converts when needed, so a stale example file
+    is not a hard failure.
+    """
+    target = spec.get("target")
+    has_objects = isinstance(spec.get("objects"), list) and bool(spec["objects"])
+    target_is_local = isinstance(target, dict) and "object_id" in target
+    return has_objects and target_is_local
+
+
 def resolve_spec(args, out_dir: Path) -> Dict[str, Any]:
     """Return a task spec, from a file or from a natural-language request."""
     if args.spec:
         spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        if looks_like_scene_spec(spec):
+            from scene_spec import parse_spec
+            from spec_convert import scene_to_task
+
+            parsed = parse_spec(spec)
+            task = scene_to_task(parsed, drone_name=args.vehicle)
+            task.setdefault("source", {})["resolved_from"] = str(args.spec)
+            (out_dir / "scene_spec.json").write_text(
+                json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return {"spec": task, "origin": f"file:{args.spec} (scene spec converted)"}
+
         spec.setdefault("source", {})["resolved_from"] = str(args.spec)
         return {"spec": spec, "origin": f"file:{args.spec}"}
 

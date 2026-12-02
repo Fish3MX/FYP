@@ -1,34 +1,25 @@
 #!/usr/bin/env python3
-"""Semantic asset catalogue: the vocabulary a scenario generator may use.
+"""Semantic asset catalogue for the OpenUAV / ModernCityMap scene.
 
-Why this layer exists
----------------------
-`simListAssets()` returns around 487 names, most of them street dressing
-(posters, mailboxes, sewer caps) that is useless for a test scenario. Passing
-that raw list to a language model causes two problems:
+This vocabulary is built **only** from the 559 assets that `simListAssets()`
+reports for `ModernCityMap` (recorded in
+`runs/onboard/profile_openuav_moderncity.json`). Nothing from other maps is
+referenced here, so a specification compiled against this file can actually be
+instantiated on this scene.
 
-  1. **Signal-to-noise**: the model has to pick from 487 opaque strings and
-     frequently misspells or invents one.
-  2. **No semantics**: a name like `SM_signs_poster_smoothies` says nothing
-     about how large the object is or whether it can serve as a wall.
-
-This module collapses the raw names into semantic categories. Each category
-provides:
-
-  - a set of interchangeable asset names (instantiated in order or at random)
-  - the default physics flag (structure must collide, decoration need not)
-  - the role the category should carry in a specification
-  - an approximate real-world size, so the model can lay things out sensibly
-
-Only assets listed here may appear in a specification. That constraint is
-enforced by `llm_compiler`, and backed up by the asset pre-check in
-`scene_builder`.
+Why a catalogue at all
+----------------------
+Passing 559 raw names to a language model produces misspellings and invented
+assets. Collapsing them into semantic categories gives the model a small,
+meaningful vocabulary, and gives the program a place to record physics defaults
+and approximate sizes for layout reasoning.
 
 Units
 -----
-All lengths are metres. The base primitives (Cube / Plane / Sphere / Cylinder /
-Cone) are about 1 m across at scale 1, so scale is effectively a size in metres
-for those. Other assets keep their modelled size and scale only multiplies it.
+Lengths are metres. `Cube`, `Sphere`, `Cylinder`, `Cone`, `Plane` and the
+`Shape_*` family are roughly 1 m across at scale 1, so their scale acts like a
+size in metres. Every other asset keeps its modelled size and scale multiplies
+it; those sizes are approximations to be measured, not exact values.
 """
 from __future__ import annotations
 
@@ -63,12 +54,11 @@ class AssetCategory:
 # --------------------------------------------------------------------------- #
 # The catalogue
 # --------------------------------------------------------------------------- #
-# Ordered by how often a scenario builder needs the category.
 CATALOG: Dict[str, AssetCategory] = {
-    # ======== primitives: always available, exact dimensions ========
+    # ======== primitives: unit meshes, exact dimensions, always available ====
     "primitive_box": AssetCategory(
         name="primitive_box",
-        assets=["Cube"],
+        assets=["Cube", "Shape_Cube"],
         role="structure",
         physics=True,
         unit_size_m="1 m cube, stretched by scale",
@@ -76,367 +66,320 @@ CATALOG: Dict[str, AssetCategory] = {
     ),
     "primitive_plane": AssetCategory(
         name="primitive_plane",
-        assets=["Plane"],
+        assets=["Plane", "Shape_Plane", "S_1_Unit_Plane"],
         role="structure",
         physics=True,
-        unit_size_m="1 m quad",
-        note="Ground, roof, thin slabs.",
+        unit_size_m="1 m square, zero thickness",
+        note="Ground or flat surfaces. Give it a small z scale so it has a collider.",
     ),
     "primitive_sphere": AssetCategory(
         name="primitive_sphere",
-        assets=["Sphere"],
-        role="hazard",
-        physics=False,
+        assets=["Sphere", "Shape_Sphere"],
+        role="prop",
+        physics=True,
         unit_size_m="1 m diameter",
-        note="Marker point, fire indication, target placeholder.",
+        note="Round obstacles, boulders, debris.",
     ),
     "primitive_cylinder": AssetCategory(
         name="primitive_cylinder",
-        assets=["Cylinder"],
-        role="structure",
+        assets=["Cylinder", "Shape_Cylinder"],
+        role="prop",
         physics=True,
-        unit_size_m="1 m diameter x 1 m tall",
-        note="Columns, pipes, round obstacles.",
+        unit_size_m="1 m diameter, 1 m tall",
+        note="Pipes, drums, columns when the real asset is unavailable.",
     ),
     "primitive_cone": AssetCategory(
         name="primitive_cone",
-        assets=["Cone"],
-        role="hazard",
-        physics=True,
-        unit_size_m="1 m tall",
-        note="Traffic cone, warning marker.",
+        assets=["Cone", "Shape_Cone"],
+        role="prop",
+        physics=False,
+        unit_size_m="1 m base, 1 m tall",
+        note="Cones and markers; also a rough person or debris stand-in.",
     ),
-
-    # ======== building structure: modular kit ========
-    "wall": AssetCategory(
-        name="wall",
-        assets=[
-            "SM_build_e_mod_wall_a",
-            "SM_build_cafe_a_mod_wall_a",
-            "SM_build_cafe_a_mod_wall_c",
-            "SM_build_b_mod_lvl1_storefront_b_wall5m",
-            "SM_build_b_mod_lvl1_storefront_b_wall3m",
-        ],
+    "primitive_capsule": AssetCategory(
+        name="primitive_capsule",
+        assets=["Shape_NarrowCapsule", "Shape_WideCapsule"],
+        role="target",
+        physics=False,
+        unit_size_m="~1 m tall",
+        note="Best primitive stand-in for a person when a real character is not needed.",
+    ),
+    "primitive_wedge": AssetCategory(
+        name="primitive_wedge",
+        assets=["Shape_Wedge_A", "Shape_Wedge_B"],
         role="structure",
         physics=True,
-        unit_size_m="3-5 m wide, one storey tall",
-        note="Full wall segments. Prefer primitive_box when exact dimensions matter.",
+        unit_size_m="1 m wedge",
+        note="Ramps and sloped rubble.",
     ),
-    "window": AssetCategory(
-        name="window",
-        assets=[
-            "SM_build_b_mod_lvl2_doublewindow",
-            "SM_build_b_mod_lvl2_singlewindow",
-            "SM_build_b_mod_lvl2_widewindow",
-            "SM_build_b_mod_lvl3_singlewindow",
-            "SM_build_b_mod_lvl3_doublewindow",
-            "SM_build_e_mod_lvl1_window_a",
-            "SM_build_e_mod_wall_lvl2_window",
-            "SM_build_d_mod_wall_lvl2_window",
-            "SM_build_d_mod_lvl1_window",
-        ],
+    "primitive_pipe": AssetCategory(
+        name="primitive_pipe",
+        assets=["Shape_Pipe", "Shape_Pipe_90", "Shape_Pipe_180", "Shape_Tube", "Shape_Torus"],
         role="prop",
         physics=False,
-        unit_size_m="2-4 m wide",
-        note="Mounted on a wall for visual detail and occlusion. lvl1/lvl2/lvl3 select the storey.",
+        unit_size_m="~1 m segment",
+        note="Rails, ducts, handrails; decorative unless given physics.",
     ),
-    "door": AssetCategory(
-        name="door",
-        assets=[
-            "SM_build_b_door_wood_single",
-            "SM_build_b_door_wood_double",
-            "SM_build_e_mod_lvl1_door_a",
-            "SM_build_e_mod_lvl1_door_b",
-            "SM_build_f_mod_lvl1_door_a",
-            "SM_Door_02",
-        ],
+    "primitive_trim": AssetCategory(
+        name="primitive_trim",
+        assets=["Shape_Trim", "Shape_Trim_90_In", "Shape_Trim_90_Out",
+                "Shape_QuadPyramid", "Shape_TriPyramid"],
         role="prop",
         physics=False,
-        unit_size_m="1-2 m wide",
-        note="Entrance. The door itself does not block flight; the wall must have a real gap.",
+        unit_size_m="~1 m trim",
+        note="Edges and corners; visual detail only.",
+    ),
+
+    # ======== architecture: the modular set that ships with this map ========
+    "building": AssetCategory(
+        name="building",
+        assets=["BP_MBuilding01", "BP_MBuilding02", "BP_MBuilding03",
+                "BP_MBuilding04", "BP_MBuilding05"],
+        role="structure",
+        physics=True,
+        unit_size_m="whole building, ~15-30 m tall",
+        note="One call places a complete building. Prefer this over stacking parts.",
+    ),
+    "building_module": AssetCategory(
+        name="building_module",
+        assets=["SM_MBuilding01_Facade_A", "SM_MBuilding01_Corner_A",
+                "SM_MBuilding01_FirstFloor_A", "SM_MBuilding01_Wall",
+                "SM_MBuilding02_Facade_A", "SM_MBuilding02_Column_A",
+                "SM_MBuilding03_Facade_A", "SM_MBuilding04_Stairs",
+                "SM_MBuilding05_Facade_A"],
+        role="structure",
+        physics=True,
+        unit_size_m="one storey piece, ~5-10 m",
+        note="Modular parts for hand-assembled buildings when a whole blueprint will not fit.",
+    ),
+    "wall": AssetCategory(
+        name="wall",
+        assets=["Wall_400x200", "Wall_400x300", "Wall_400x400", "Wall_500x500",
+                "SM_StreetWall01", "SM_StreetWall01_02"],
+        role="structure",
+        physics=True,
+        unit_size_m="4 m long, 2-5 m tall, thin",
+        note="Interior and exterior walls. The 400x400 variant is 4 m by 4 m.",
+    ),
+    "wall_door": AssetCategory(
+        name="wall_door",
+        assets=["Wall_Door_400x300", "Wall_Door_400x400", "SM_Door", "SM_DoorFrame"],
+        role="structure",
+        physics=True,
+        unit_size_m="4 m wall with a door opening",
+        note="Use for doorways so the drone can pass without a separate hole.",
+    ),
+    "wall_window": AssetCategory(
+        name="wall_window",
+        assets=["Wall_Window_400x300", "Wall_Window_400x400",
+                "SM_GlassWindow", "SM_WindowFrame"],
+        role="structure",
+        physics=True,
+        unit_size_m="4 m wall with a window",
+        note="Windows for observation; glass is solid for the drone.",
+    ),
+    "ground_panel": AssetCategory(
+        name="ground_panel",
+        assets=["Floor_400x400", "SM_Ground_Floor_Base", "SM_Template_Map_Floor",
+                "SM_GroundModule01", "SM_GroundModule02"],
+        role="structure",
+        physics=True,
+        unit_size_m="4 m square panel",
+        note="Every generated scene needs an explicit floor, otherwise objects float.",
+    ),
+    "ceiling": AssetCategory(
+        name="ceiling",
+        assets=["SM_MBuilding04_Ceiling", "SM_MMetro_Ceiling250x250_",
+                "SM_MMetro_Ceiling500x500_"],
+        role="structure",
+        physics=True,
+        unit_size_m="2.5-5 m panel",
+        note="Upper floor or roof slab; also closes a room from above.",
+    ),
+    "roof": AssetCategory(
+        name="roof",
+        assets=["SM_Roof", "SM_MBuilding01_Roof", "SM_MBuilding05_Roof"],
+        role="structure",
+        physics=True,
+        unit_size_m="roof slab",
+        note="Roof pieces; the size varies a lot, prefer primitive_box for exact spans.",
     ),
     "stairs": AssetCategory(
         name="stairs",
-        assets=["SM_stairs_with_loops"],
-        role="prop",
+        assets=["SM_Stairs", "SM_MMetro_Stairs", "SM_MBuilding04_Stairs"],
+        role="structure",
         physics=True,
-        unit_size_m="one storey of steps",
-        note="Between floors. If the size is uncertain, stack primitive_box steps instead.",
+        unit_size_m="one flight, ~2 m wide",
+        note="Between floors. If the size is uncertain, stack primitive_box steps.",
     ),
     "pillar": AssetCategory(
         name="pillar",
-        assets=[
-            "SM_build_b_mod_lvl1_pillar_a",
-            "SM_build_b_mod_lvl1_pillar_b",
-            "SM_build_b_mod_lvl1_pillar_c",
-            "SM_build_d_pillar_a",
-            "SM_build_d_pillar_b",
-            "SM_pillar",
-        ],
+        assets=["Pillar_50x500", "SM_PillarFrame", "SM_PillarFrame300",
+                "SM_MMetro_Column_A", "SM_MMetro_Column_B"],
         role="structure",
         physics=True,
-        unit_size_m="0.4 m square, 3-6 m tall",
-        note="Load-bearing columns, also useful as flight obstacles.",
+        unit_size_m="0.5 m wide, 5 m tall",
+        note="Support columns and shafts.",
     ),
-    "awning": AssetCategory(
-        name="awning",
-        assets=[
-            "SM_building_awning_a",
-            "SM_building_awning_b",
-            "SM_building_awning_c",
-            "SM_building_a_awning_2_5m",
-            "SM_building_a_awning_5m",
-        ],
+    "railing": AssetCategory(
+        name="railing",
+        assets=["SM_MBuilding02_Railing", "SM_MBuilding04_StairRailing_A",
+                "SM_MBuilding04_StairRailing_B", "SM_MQueueBarrier"],
         role="prop",
         physics=False,
-        unit_size_m="2.5-5 m wide",
-        note="Facade detail.",
+        unit_size_m="~2 m section",
+        note="Handrails and queue barriers; rarely worth giving physics.",
     ),
 
-    # ======== ground ========
-    "ground_panel": AssetCategory(
-        name="ground_panel",
-        assets=[
-            "SM_ground_concrete_platform",
-            "SM_ground_mod_walkway_a_concrete",
-            "SM_ground_mod_walkway_b_concrete",
-            "SM_ground_mod_walkway_c_concrete",
-            "SM_ground_park_walkways",
-        ],
-        role="structure",
-        physics=True,
-        unit_size_m="a few metres square",
-        note="Paving. For large areas, primitive_plane is cheaper.",
-    ),
-
-    # ======== targets: people ========
+    # ======== hazards and targets ==========================================
     "person": AssetCategory(
         name="person",
-        assets=[
-            "BP_ma_construction_worker_01",
-            "BP_ma_construction_worker_02_b",
-            "BP_ma_construction_side_overseer_01",
-            "BP_fe_casual_02_d",
-            "BP_fe_clerk_01",
-            "BP_chef_01",
-            "BP_ma_waiter_02",
-            "BP_Character",
-        ],
+        assets=["SM_Man01", "SM_Man02", "SM_Man10", "SM_Man17", "SM_Man32",
+                "SM_Woman04", "SM_Woman27", "SM_Woman44", "SM_Couple02", "SM_Couple04"],
         role="target",
-        physics=True,
-        unit_size_m="1.7-1.8 m tall",
-        note="The person to be found. role=target must be referenced by target.object_id.",
+        physics=False,
+        unit_size_m="0.6 x 0.6 x 1.8 m",
+        note="Standing people. Good search-and-rescue target.",
     ),
-    "statue": AssetCategory(
-        name="statue",
-        assets=[
-            "SM_Statue01",
-            "SM_Statue05",
-            "SM_Statue06",
-            "SM_prop_statue_eagle",
-            "SM_prop_statue_deer",
-            "SM_FountainStatue",
-        ],
-        role="target",
-        physics=True,
-        unit_size_m="1-2 m",
-        note="Static fallback if a character asset cannot be spawned.",
-    ),
-
-    # ======== hazards ========
-    "light_marker": AssetCategory(
-        name="light_marker",
-        assets=["PointLightBP", "SpotLightBP"],
+    "hazard_fire": AssetCategory(
+        name="hazard_fire",
+        assets=["Blueprint_Effect_Fire", "Blueprint_Effect_Smoke",
+                "Blueprint_Effect_Explosion", "SM_MExtinguisherFire"],
         role="hazard",
         physics=False,
-        unit_size_m="point / spot light",
-        note="Visual stand-in for fire. The closest thing to flames in this asset set.",
+        unit_size_m="~2 m plume, no collider",
+        note="Visual fire and smoke only. Never rely on it as an obstacle.",
     ),
-    "fireplace": AssetCategory(
-        name="fireplace",
-        assets=["SM_Fireplace_01a", "SM_CookingStove_01"],
+    "hazard_scene": AssetCategory(
+        name="hazard_scene",
+        assets=["AASM_WarningAccident", "AASM_WarningConstruction",
+                "SM_MWetFloorSign", "SM_MMetro_Sign_A"],
         role="hazard",
-        physics=True,
-        unit_size_m="1-2 m",
-        note="Static model with a flame shape, usable as a fire source.",
+        physics=False,
+        unit_size_m="~1 m sign",
+        note="Accident and construction markers to give a scene context.",
     ),
 
-    # ======== clutter and obstacles ========
-    "crate": AssetCategory(
-        name="crate",
-        assets=[
-            "SM_WoodenCrate_01",
-            "SM_WoodenCrate_02",
-            "SM_WoodenCrate_03",
-            "SM_Wood_Barrel_01",
-            "SM_MetalBox",
-            "SM_WaterBox",
-        ],
-        role="prop",
-        physics=True,
-        unit_size_m="0.5-1 m",
-        note="Indoor and outdoor clutter; blocks movement and sight.",
-    ),
-    "rubble": AssetCategory(
-        name="rubble",
-        assets=[
-            "SM_Rubble01",
-            "SM_Rubble02",
-            "SM_Concrete_01",
-            "SM_Concrete_02",
-            "SM_Concrete_03",
-            "SM_TrackLoaderRubble",
-        ],
-        role="prop",
-        physics=True,
-        unit_size_m="1-3 m",
-        note="Collapse debris, suited to disaster scenarios.",
-    ),
+    # ======== street furniture and obstacles ===============================
     "road_barrier": AssetCategory(
         name="road_barrier",
-        assets=[
-            "SM_Road_Barrier_01",
-            "SM_Road_Barrier_02",
-            "SM_RoadBarriers_03",
-            "SM_WetFloorCone",
-        ],
-        role="prop",
+        assets=["SM_Barrier01", "SM_Barrier02", "SM_Barrier05", "SM_Barrier09",
+                "SM_Barrier12", "SM_Barrier16", "SM_Barricade01",
+                "AASM_StreetBarrier", "AASM_TrafficCones_01"],
+        role="structure",
         physics=True,
-        unit_size_m="1-2 m",
-        note="Barriers and cones restricting ground movement.",
+        unit_size_m="1-2 m along the ground",
+        note="Road blocks and cones; the usual low obstacles.",
     ),
-
-    # ======== vehicles ========
     "car": AssetCategory(
         name="car",
-        assets=[
-            "SM_Sedan03_Main",
-            "SM_SUV_01a",
-            "SM_MERGED_SK_NYC_Car01",
-        ],
+        assets=["AASM_TeslaM3_parked", "AASM_Cybertruck", "AASM_FiretruckParked",
+                "AASM_AmbulanceParked", "AASM_Truck"],
         role="prop",
         physics=True,
-        unit_size_m="4-5 m long",
-        note="Street vehicles, usable as a search target or as cover.",
+        unit_size_m="2 x 4.5 x 1.6 m",
+        note="Parked vehicles; also usable as a rescue target.",
     ),
     "bicycle": AssetCategory(
         name="bicycle",
-        assets=["SM_Bicycle_01", "SM_Bicycle_02"],
+        assets=["AASM_RoadBike", "AASM_Vespa", "AASM_Harley", "AASM_Yamaha"],
         role="prop",
         physics=True,
-        unit_size_m="1.8 m long",
-        note="Small street prop.",
+        unit_size_m="0.6 x 1.8 x 1.1 m",
+        note="Bikes and scooters.",
     ),
     "cart": AssetCategory(
         name="cart",
-        assets=["SM_Cart_v1_low", "SM_food_cart"],
+        assets=["AASM_ShoppingTrolley", "AASM_TravelCase", "AASM_ShoppingBag"],
         role="prop",
         physics=True,
-        unit_size_m="1.5-2.5 m",
-        note="Hand cart, food cart; street-side obstacle.",
+        unit_size_m="1 m class",
+        note="Small movable clutter.",
     ),
-
-    # ======== vegetation ========
-    "tree": AssetCategory(
-        name="tree",
-        assets=[
-            "SM_tree_pine_a",
-            "SM_tree_pine_b",
-            "SM_tree_pine_c",
-            "sm_tree_oak_a",
-            "SM_tree_narrowleaf_a",
-            "SM_tree_narrowleaf_b",
-            "SM_tree_narrowleaf_c",
-        ],
+    "crate": AssetCategory(
+        name="crate",
+        assets=["SM_Shelf", "SM_CornerFrame", "SM_AssetPlatform",
+                "SM_MFurniture_A", "SM_MFurniture_B"],
         role="prop",
         physics=True,
-        unit_size_m="5-12 m tall",
-        note="Canopy occludes sight lines and flight paths at altitude.",
+        unit_size_m="1-2 m boxy prop",
+        note="Boxy clutter; furniture works as a crate stand-in.",
     ),
-    "bush": AssetCategory(
-        name="bush",
-        assets=[
-            "SM_Tall_Bush_01",
-            "SM_Tall_Bush_02",
-            "SM_Tall_Bush_03",
-            "SM_bush_a",
-            "SM_bush_b",
-        ],
+    "rubble": AssetCategory(
+        name="rubble",
+        assets=["SM_Rock", "SM_Garbages_Mesh04", "SM_Garbages_Mesh05",
+                "SM_cityBarrels_01", "SM_cityBarrels_02"],
         role="prop",
         physics=True,
-        unit_size_m="1-3 m",
-        note="Ground-level occlusion.",
-    ),
-    "grass": AssetCategory(
-        name="grass",
-        assets=[
-            "SM_grass_patch_a",
-            "SM_grass_patch_b",
-            "SM_grass_patch_c",
-            "SM_grass_patch_a_large",
-            "SM_flowers_flowers_b",
-        ],
-        role="prop",
-        physics=False,
-        unit_size_m="1-3 m",
-        note="Decoration only; does not affect flight.",
-    ),
-
-    # ======== street furniture ========
-    "street_light": AssetCategory(
-        name="street_light",
-        assets=[
-            "SM_light_streetlight",
-            "SM_light_streetlight_complete",
-            "SM_lightpost_light_post_a",
-            "SM_lightpost_light_post_b",
-        ],
-        role="prop",
-        physics=True,
-        unit_size_m="6-9 m tall",
-        note="Street lamps. Their height overlaps typical drone altitude, so they are natural obstacles.",
+        unit_size_m="1-2 m",
+        note="Debris and barrels; use several for collapsed structure.",
     ),
     "street_prop": AssetCategory(
         name="street_prop",
-        assets=[
-            "SM_bench_wood_a",
-            "SM_bench_wood_b",
-            "SM_prop_recycle_bin",
-            "SM_prop_hydrant_trim",
-            "SM_Street_Clock",
-            "SM_Busstop_Pole",
-            "SM_Mailbox_01",
-            "SM_Mailbox_03",
-            "SM_TelephoneCabin",
-            "SM_VendingMachine",
-            "SM_prop_drinking_fountain",
-            "SM_NewsPaperStand",
-        ],
+        assets=["SM_Bench01", "SM_Bench02", "SM_Bin_001", "SM_PhoneBox01",
+                "SM_ShopSign01", "AASM_MailBox", "SM_MTrashCan"],
         role="prop",
         physics=True,
-        unit_size_m="1-3 m",
-        note="Benches, bins, hydrants, bus stops, phone booths and similar detail.",
+        unit_size_m="~1 m",
+        note="Benches, bins, signs. Street dressing that can block a low path.",
+    ),
+    "statue": AssetCategory(
+        name="statue",
+        assets=["SM_Statue", "SM_MCObelisk01", "SM_MCObelisk02", "SM_MCObelisk03"],
+        role="prop",
+        physics=True,
+        unit_size_m="1.2 x 1.2 x 2 m",
+        note="Monuments; good large landmarks.",
     ),
 
-    # ======== outdoor / temporary structures ========
-    "tent": AssetCategory(
-        name="tent",
-        assets=[
-            "SM_Tent_01b",
-            "SM_PicnicTable_01",
-            "SM_LawnChair_01",
-            "SM_TableCloth_01a",
-        ],
+    # ======== vegetation and light =========================================
+    "tree": AssetCategory(
+        name="tree",
+        assets=["SM_Tree1", "SM_Tree2", "SM_Tree3"],
+        role="structure",
+        physics=True,
+        unit_size_m="3 x 3 x 8 m",
+        note="Tall obstacles; the canopy is a real collision hazard for a drone.",
+    ),
+    "bush": AssetCategory(
+        name="bush",
+        assets=["SM_Bush", "SM_Bush_1", "SM_Bush_2"],
         role="prop",
         physics=True,
-        unit_size_m="2-3 m",
-        note="Field camp, suited to wilderness search-and-rescue.",
+        unit_size_m="2 x 2 x 1.5 m",
+        note="Low vegetation.",
+    ),
+    "grass": AssetCategory(
+        name="grass",
+        assets=["SM_Grass", "SM_Grass_Flowers", "SM_Grass_Flowers1"],
+        role="prop",
+        physics=False,
+        unit_size_m="patches, flat",
+        note="Ground cover, no collider.",
+    ),
+    "street_light": AssetCategory(
+        name="street_light",
+        assets=["SM_Lamp_001", "SM_Lamp_002", "SM_Traffic_Lamp_001",
+                "SM_Traffic_Lamp_002", "SM_Lamp_Wall"],
+        role="structure",
+        physics=True,
+        unit_size_m="0.6 x 0.6 x 8 m",
+        note="Poles are thin but solid.",
+    ),
+    "light_marker": AssetCategory(
+        name="light_marker",
+        assets=["PointLightBP", "SpotLightBP", "SM_MLampPoint_A",
+                "Blueprint_CeilingLight"],
+        role="prop",
+        physics=False,
+        unit_size_m="no collider",
+        note="Lighting for visibility inside a scene. Never an obstacle.",
     ),
 }
 
 
 # --------------------------------------------------------------------------- #
-# Query interface
+# Queries used by the compiler and the verifier
 # --------------------------------------------------------------------------- #
 def category_names() -> List[str]:
     return list(CATALOG.keys())
@@ -481,11 +424,7 @@ def categories_for_role(role: str) -> List[str]:
 
 
 def prompt_text(include_usage: bool = True) -> str:
-    """Render the catalogue for a language model prompt.
-
-    Deliberately compact prose rather than JSON: a natural-language list is
-    easier for a model to respect ("use only these") and easier to quote back.
-    """
+    """Render the catalogue for a language model prompt."""
     lines = ["Available asset categories (use ONLY these names):"]
     for category in CATALOG.values():
         if not include_usage:
@@ -512,16 +451,26 @@ def compact_table() -> str:
     return "\n".join(rows)
 
 
+def validate_against(available: Sequence[str]) -> Dict[str, List[str]]:
+    """Report catalogue assets that the live scene does not expose.
+
+    Used when a scene profile is at hand: an asset listed here but missing there
+    means the vocabulary was written for a different scene.
+    """
+    have = set(available)
+    missing = {category.name: [a for a in category.assets if a not in have]
+               for category in CATALOG.values()}
+    return {name: names for name, names in missing.items() if names}
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Inspect the asset catalogue")
     parser.add_argument("--prompt", action="store_true", help="print the model prompt text")
     parser.add_argument("--assets", action="store_true", help="print the flat asset list")
-    parser.add_argument(
-        "--check", nargs="*", metavar="ASSET",
-        help="check whether assets are in the catalogue",
-    )
+    parser.add_argument("--check", nargs="*", metavar="ASSET",
+                        help="check whether assets are in the catalogue")
     args = parser.parse_args()
 
     if args.prompt:

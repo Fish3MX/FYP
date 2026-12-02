@@ -83,7 +83,7 @@ def sealed_room_spec() -> dict:
             box("wall_west", [-5, 0, 1.6], [0.2, 10, 3]),
             {
                 "id": "goal",
-                "asset": "BP_ma_construction_worker_01",
+                "asset": "SM_Man01",
                 "pos": [0, 0, 0.3],
                 "physics": True,
                 "role": "target",
@@ -97,7 +97,7 @@ def sealed_room_spec() -> dict:
 
 def reference_spec() -> dict:
     """The known-good reference scenario, which passes every gate."""
-    path = PROJECT_ROOT / "specs" / "fire_floor2.json"
+    path = PROJECT_ROOT / "specs" / "openuav_two_storey.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -119,7 +119,7 @@ class TestGeometryFeedbackLoop(unittest.TestCase):
                 max_attempts=3,
             )
 
-        self.assertEqual(spec.name, "fire_floor2")
+        self.assertEqual(spec.name, "fire_building")
         self.assertEqual(len(transport.calls), 2, "the loop should have retried once")
 
         # The second request must carry a concrete diagnostic, not a generic retry.
@@ -180,7 +180,7 @@ class TestGeometryFeedbackLoop(unittest.TestCase):
                 max_attempts=3,
             )
 
-        self.assertEqual(spec.name, "fire_floor2")
+        self.assertEqual(spec.name, "fire_building")
         second = "\n".join(m["content"] for m in transport.calls[1])
         self.assertIn("failed validation", second)
 

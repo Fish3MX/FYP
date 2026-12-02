@@ -39,9 +39,9 @@ Specifications and all internal computation use ENU
 
 Usage
 -----
-    python src/verifier.py --spec specs/fire_floor2.json
-    python src/verifier.py --spec specs/fire_floor2.json --json report.json
-    python src/verifier.py --spec specs/fire_floor2.json --resolution 0.4 -v
+    python src/verifier.py --spec specs/openuav_two_storey.json
+    python src/verifier.py --spec specs/openuav_two_storey.json --json report.json
+    python src/verifier.py --spec specs/openuav_two_storey.json --resolution 0.4 -v
 """
 from __future__ import annotations
 
@@ -98,7 +98,18 @@ CATEGORY_EXTENT_M: Dict[str, Tuple[float, float, float]] = {
     "primitive_sphere": (1.0, 1.0, 1.0),
     "primitive_cylinder": (1.0, 1.0, 1.0),
     "primitive_cone": (1.0, 1.0, 1.0),
+    "primitive_capsule": (0.6, 0.6, 1.0),
+    "primitive_wedge": (1.0, 1.0, 1.0),
+    "primitive_pipe": (1.0, 0.3, 0.3),
+    "primitive_trim": (1.0, 0.2, 0.2),
+    "building": (20.0, 20.0, 20.0),
+    "building_module": (6.0, 6.0, 4.0),
     "wall": (4.0, 0.4, 3.0),
+    "wall_door": (4.0, 0.3, 3.0),
+    "wall_window": (4.0, 0.3, 3.0),
+    "ceiling": (4.0, 4.0, 0.2),
+    "roof": (6.0, 6.0, 0.3),
+    "railing": (2.0, 0.1, 1.1),
     "window": (2.5, 0.3, 1.8),
     "door": (1.2, 0.2, 2.2),
     "stairs": (2.0, 4.0, 3.0),
@@ -108,7 +119,8 @@ CATEGORY_EXTENT_M: Dict[str, Tuple[float, float, float]] = {
     "person": (0.6, 0.6, 1.8),
     "statue": (1.2, 1.2, 2.0),
     "light_marker": (0.2, 0.2, 0.2),
-    "fireplace": (1.5, 1.5, 1.2),
+    "hazard_fire": (1.5, 1.5, 2.0),
+    "hazard_scene": (1.0, 1.0, 1.2),
     "crate": (0.8, 0.8, 0.8),
     "rubble": (2.0, 2.0, 1.0),
     "road_barrier": (1.0, 1.0, 1.0),
@@ -120,7 +132,6 @@ CATEGORY_EXTENT_M: Dict[str, Tuple[float, float, float]] = {
     "grass": (2.0, 2.0, 0.3),
     "street_light": (0.6, 0.6, 8.0),
     "street_prop": (1.0, 1.0, 1.5),
-    "tent": (3.0, 3.0, 2.0),
 }
 
 # Asset name -> category, derived from the catalogue instead of maintained twice.

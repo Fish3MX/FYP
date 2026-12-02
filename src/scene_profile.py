@@ -17,7 +17,7 @@ A profile is a JSON that a smoke test produces once per scene:
       "assets": ["Cube", "Sphere", ...]
     }
 
-Everything downstream reads the profile instead of assuming CityStreet's
+Everything downstream reads the profile instead of assuming a particular map's
 conventions. Switching scenes then means switching profiles, not editing code.
 """
 from __future__ import annotations

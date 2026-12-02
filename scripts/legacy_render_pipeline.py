@@ -85,7 +85,7 @@ LOG = logging.getLogger("main")
 # Bumping this string makes it obvious in the logs which version ran.
 VERSION = "0.3"
 
-# Fallback camera mapping for the CityStreet scene, used when no scene profile
+# Fallback camera mapping for the legacy reference scene, used when no scene profile
 # is supplied. A profile always wins, because camera names are scene-specific.
 CAMERAS: Dict[str, str] = {"0": "front", "1": "left", "2": "right", "3": "down"}
 
@@ -370,7 +370,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # A scene profile carries the camera names, port and vehicle that this
     # particular scene actually uses. Without one we fall back to the
-    # CityStreet defaults, which will produce empty images elsewhere.
+    # legacy defaults, which will produce empty images on other maps.
     cameras: Dict[str, str] = dict(CAMERAS)
     if args.scene_profile:
         import scene_profile
@@ -383,7 +383,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         LOG.info("capture cameras: %s", list(cameras))
     else:
         LOG.warning(
-            "no --scene-profile given; using CityStreet camera names %s. "
+            "no --scene-profile given; using legacy camera names %s. "
             "On another scene this yields empty images.",
             list(cameras),
         )

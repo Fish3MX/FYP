@@ -24,7 +24,7 @@ Specification layout (v0.1)
 ---------------------------
 {
   "version": "0.1",
-  "name": "fire_floor2",
+  "name": "openuav_two_storey",
   "seed": 42,
   "origin": {"enu": [40.0, -20.0, 0.0]},   # local origin in world ENU
   "objects": [
@@ -50,7 +50,7 @@ Specification layout (v0.1)
 Usage
 -----
     from scene_spec import load_spec, enu_to_ned
-    spec = load_spec("specs/fire_floor2.json")   # raises SpecError if invalid
+    spec = load_spec("specs/openuav_two_storey.json")   # raises SpecError if invalid
     print(spec.summary())
 """
 from __future__ import annotations

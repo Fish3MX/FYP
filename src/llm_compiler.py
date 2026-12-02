@@ -424,30 +424,30 @@ def template_spec(request: str) -> Dict[str, Any]:
         add(id=f"l2_wall_{tag}", asset="Cube", pos=pos, scale=scale,
             physics=True, role="structure")
 
-    add(id="survivor_1", asset="BP_ma_construction_worker_01",
+    add(id="survivor_1", asset="SM_Man01",
         pos=[2, 2, 3.2], yaw_deg=210, physics=True, role="target")
 
     # Domain-specific extension driven by keywords.
     if any(k in text for k in ("fire", "burn", "smoke", "flame")):
         add(id="fire_light_2f", asset="PointLightBP", pos=[0, 0, 3.6], role="hazard")
-        add(id="fire_marker_2f", asset="Sphere", pos=[0.5, 0.5, 3.5],
-            scale=[0.5, 0.5, 0.5], role="hazard")
-        add(id="fireplace_1f", asset="SM_Fireplace_01a", pos=[-4, 2, 0.2],
-            physics=True, role="hazard")
+        add(id="fire_marker_2f", asset="Blueprint_Effect_Fire", pos=[0.5, 0.5, 3.5],
+            scale=[1, 1, 1], role="hazard")
+        add(id="smoke_1f", asset="Blueprint_Effect_Smoke", pos=[-4, 2, 0.6],
+            scale=[1, 1, 1], role="hazard")
 
     if any(k in text for k in ("car", "vehicle", "street", "urban", "traffic")):
         for index, (px, py) in enumerate([(-9, -6), (-9, 6), (9, -5)]):
-            add(id=f"car_{index}", asset="SM_Sedan03_Main", pos=[px, py, 0.2],
+            add(id=f"car_{index}", asset="AASM_TeslaM3_parked", pos=[px, py, 0.2],
                 yaw_deg=90 * index, physics=True, role="prop")
 
     if any(k in text for k in ("tree", "forest", "outdoor", "wilderness")):
         for index, (px, py) in enumerate([(-10, 9), (10, 9), (-11, -9)]):
-            add(id=f"tree_{index}", asset="SM_tree_pine_a", pos=[px, py, 0.2],
+            add(id=f"tree_{index}", asset="SM_Tree1", pos=[px, py, 0.2],
                 physics=True, role="prop")
 
     if any(k in text for k in ("rubble", "collapse", "disaster", "earthquake")):
         for index, (px, py) in enumerate([(-3, -6), (4, 5)]):
-            add(id=f"rubble_{index}", asset="SM_Rubble01", pos=[px, py, 0.3],
+            add(id=f"rubble_{index}", asset="SM_Rock", pos=[px, py, 0.3],
                 physics=True, role="prop")
 
     if any(k in text for k in ("inspection", "infrastructure", "pipe", "industrial")):
@@ -457,10 +457,9 @@ def template_spec(request: str) -> Dict[str, Any]:
                 physics=True, role="structure")
 
     # Decoration.
-    add(id="door_entry", asset="SM_build_b_door_wood_single",
-        pos=[-3, -3.9, 1.0], role="prop")
-    add(id="window_north", asset="SM_build_b_mod_lvl2_doublewindow",
-        pos=[2, 3.85, 4.6], yaw_deg=90, role="prop")
+    add(id="door_entry", asset="SM_Door", pos=[-3, -3.9, 1.0], role="prop")
+    add(id="window_north", asset="SM_GlassWindow",
+        pos=[2, 3.85, 4.6], yaw_deg=90, scale=[0.4, 1, 1], role="prop")
 
     # Task and metrics.
     name = "scenario"

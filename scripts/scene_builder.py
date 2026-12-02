@@ -86,9 +86,11 @@ def build_scene(
         requested_east = float(position["y"])
         down = float(position["z"])
 
+        # The candidate point must be clear for the object's own footprint, not
+        # just for its centre: pass the radius in as extra clearance.
         north, east, ring, found = model.nearest_free(
             requested_north, requested_east,
-            extra=extra_clearance + radius * 0.0,
+            extra=extra_clearance + radius,
             step=2.0,
             max_ring=25,
         )

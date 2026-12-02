@@ -234,5 +234,25 @@ class TestSpecConversion(unittest.TestCase):
         self.assertEqual(reparsed.target.object_id, "goal")
 
 
+class TestSpecFormatDetection(unittest.TestCase):
+    """The entry point must accept both formats without being told which is which."""
+
+    def test_scene_spec_is_detected(self) -> None:
+        import main
+
+        self.assertTrue(main.looks_like_scene_spec(scene_spec_dict()))
+
+    def test_task_spec_is_not_mistaken_for_scene_spec(self) -> None:
+        import main
+
+        task = spec_convert.scene_to_task(parse_spec(scene_spec_dict()))
+        self.assertFalse(main.looks_like_scene_spec(task))
+
+    def test_task_spec_has_no_objects_key(self) -> None:
+        task = spec_convert.scene_to_task(parse_spec(scene_spec_dict()))
+        self.assertNotIn("objects", task)
+        self.assertIn("position", task["target"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

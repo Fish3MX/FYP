@@ -24,16 +24,16 @@ Pipeline
 Usage
 -----
     # Dry run: check the plan and the assets, change nothing
-    python src/scene_builder.py --spec specs/fire_floor2.json --dry-run
+    python src/scene_builder.py --spec specs/openuav_two_storey.json --dry-run
 
     # Build it
-    python src/scene_builder.py --spec specs/fire_floor2.json
+    python src/scene_builder.py --spec specs/openuav_two_storey.json
 
     # Build and drop the drone at the specified start pose
-    python src/scene_builder.py --spec specs/fire_floor2.json --move-drone
+    python src/scene_builder.py --spec specs/openuav_two_storey.json --move-drone
 
     # Remove a previous build without rebuilding
-    python src/scene_builder.py --spec specs/fire_floor2.json --cleanup-only
+    python src/scene_builder.py --spec specs/openuav_two_storey.json --cleanup-only
 """
 from __future__ import annotations
 

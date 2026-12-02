@@ -31,7 +31,11 @@ Project/
 │   ├── verifier.py              可解性、遮挡、难度、指标可满足性
 │   └── scene_builder.py         规格书 -> AirSim 物体
 ├── scripts/                 入口
-│   ├── main.py                  主流程：编译 -> 验证 -> 搭建 -> 渲染
+│   ├── main.py                  **唯一总入口**：规格 → 校验 → 连接 → 占用扫描 → 放置 → 拍照 → 飞行 → 评分
+│   ├── task_spec.py             任务规格校验（校验器）
+│   ├── scene_builder.py         安全放置：扫描既有实体、找空位、生成、回读
+│   ├── navigation_task.py       航线预检 + 多航点飞行 + 评分
+│   ├── scene_inventory.py       单独的场景实体导出与候选空地点
 │   ├── batch_compile.py         生成质量统计（接受率、失败类型）
 │   ├── inspect_run.py           图像统计 + 资产摘要
 │   └── check_llm.py             接口自检
@@ -39,9 +43,9 @@ Project/
 │   ├── onboard_scene.py         接入新场景：体检、写档案、生成最小规格
 │   ├── hello_uav.py             最小飞行自检：起飞、拍照、降落
 │   └── calibrate_assets.py      标定资产真实尺寸
-├── specs/                   场景规格数
+├── specs/                   场景规格样本
 ├── scenes/settings/         AirSim 配置文件
-├── tests/                   离线测试
+├── tests/                   离线测试（不需要引擎、GPU、网络）
 └── runs/                    实验产物（git 忽略）
 ```
 
@@ -146,31 +150,39 @@ python tools/onboard_scene.py --port 30001 --scene openuav_moderncity \
 python tools/onboard_scene.py --port 30001 --scene openuav_moderncity \
     --emit-spec specs/onboard_smoke.json
 
-# 2. 搭建并渲染（不用模型，也不做几何验证）
+# 2. 离线自检：只跑规格与校验，不碰仿真器
+python scripts/main.py --spec specs/onboard_smoke.json --dry-run
+
+# 3. 真机放置 + 拍照，先不飞
 python scripts/main.py --spec specs/onboard_smoke.json \
     --scene-profile runs/onboard/profile_openuav_moderncity.json \
-    --no-verify --out runs/render_1
+    --no-fly --port 30001
 
-# 3. 不用人眼看图，直接看统计
-python scripts/inspect_run.py --run runs/render_1
-
-# 4. 换成大模型来生成
-python scripts/main.py --request "a drone searching for a survivor in a burning two-storey apartment" \
+# 4. 完整闭环：放置 → 航线预检 → 飞行 → 评分
+python scripts/main.py --spec specs/onboard_smoke.json \
     --scene-profile runs/onboard/profile_openuav_moderncity.json \
-    --no-verify --out runs/render_2
+    --port 30001
 
-# 5. 批量跑需求，统计生成质量
+# 5. 换成大模型来生成
+python scripts/main.py --request "a drone searching for a survivor in a burning two-storey apartment" \
+    --scene-profile runs/onboard/profile_openuav_moderncity.json --port 30001
+
+# 6. 批量跑需求，统计生成质量
 python scripts/batch_compile.py --trials 3 --tag main
 ```
+
+`--spec` 接受两种格式：任务规格（`target.position`）与场景规格（`objects[]` + `origin`）。
+后者会被自动转换并写出 `task_spec.json`，不需要手工改文件。
 
 | 命令 | 产出 |
 |---|---|
 | `onboard_scene.py` | `profile_*.json`、`onboard_report.json`、一张截图 |
-| `main.py` | `spec.json`、`render_report.json`、`images/<机位>/<视角>.png` |
+| `main.py` | `task_spec.json`、`occupancy.json`、`generated_objects.json`、`images/`、`evaluation.json`、`metrics.json`、`pipeline_result.json`、`stages.jsonl` |
 | `inspect_run.py` | 亮度/对比度表，标出全黑或纯色帧 |
 | `batch_compile.py` | `results.csv`、`summary.json`、失败类型分布 |
 
-在成品地图上必须加 `--no-verify`：验证器只认识规格书里写出的物体，不认识地图自带的建筑。
+**某个阶段失败不会中断整条流程**：失败阶段记录错误类型、消息与 traceback，
+依赖它的阶段标记为 `skipped` 并写明原因，其余照常执行。
 
 ---
 
@@ -178,8 +190,10 @@ python scripts/batch_compile.py --trials 3 --tag main
 
 - `runs/` 和 `*.npy` 已被 git 忽略，实验产物不会进仓库。
 - `tests/test_offline.py` 不需要引擎、不需要 GPU、不需要联网：`python tests/test_offline.py`。
-- `specs/fire_floor2.json` 是早期给另一张地图（CityStreet）写的参照场景；测试套件仍用它当固定样本。
-- `src/asset_catalog.py` 目前描述的是 CityStreet 的资产，后续会按 OpenUAV 的档案重建。
+- `specs/openuav_two_storey.json` 是参照场景：两层楼、藏起的目标、可通行的门洞与楼梯井。
+  测试套件用它当固定样本，几何验证器必须判定它可解且目标初始被遮挡。
+- `src/asset_catalog.py` 只收录 `ModernCityMap` 的 559 个资产（36 类、153 个具体资产名），
+  不含其他地图的资产。新增地图时应按新的场景档案重建这份词表。
 
 ## 许可证
 

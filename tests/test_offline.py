@@ -76,7 +76,7 @@ def minimal_spec(**overrides) -> dict:
             },
             {
                 "id": "goal",
-                "asset": "BP_ma_construction_worker_01",
+                "asset": "SM_Man01",
                 "pos": [3.0, 0.0, 0.1],
                 "physics": True,
                 "role": "target",
@@ -237,11 +237,11 @@ class TestAssetCatalog(unittest.TestCase):
 class TestReferenceSpec(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.path = PROJECT_ROOT / "specs" / "fire_floor2.json"
+        cls.path = PROJECT_ROOT / "specs" / "openuav_two_storey.json"
         cls.spec = load_spec(cls.path)
 
     def test_loads(self):
-        self.assertEqual(self.spec.name, "fire_floor2")
+        self.assertEqual(self.spec.name, "fire_building")
 
     def test_assets_all_in_catalogue(self):
         problems = llm_compiler.check_assets_whitelisted(self.spec)
@@ -364,7 +364,7 @@ class TestSpecRoundtrip(unittest.TestCase):
         self.assertEqual(again.target.object_id, original.target.object_id)
 
     def test_reference_spec_roundtrips(self):
-        spec = load_spec(PROJECT_ROOT / "specs" / "fire_floor2.json")
+        spec = load_spec(PROJECT_ROOT / "specs" / "openuav_two_storey.json")
         first = llm_compiler.spec_to_dict(spec)
         second = llm_compiler.spec_to_dict(parse_spec(first))
         self.assertEqual(first, second)
@@ -440,7 +440,7 @@ def _room_spec(with_doorway: bool, **overrides) -> dict:
     objects.append(
         {
             "id": "goal",
-            "asset": "BP_ma_construction_worker_01",
+            "asset": "SM_Man01",
             "pos": [0, 0, 0.3],
             "physics": True,
             "role": "target",
@@ -509,7 +509,7 @@ class TestVerifierOnRooms(unittest.TestCase):
                 _box("pad", [0, 0, 0.1], [6, 6, 0.2]),
                 {
                     "id": "goal",
-                    "asset": "BP_ma_construction_worker_01",
+                    "asset": "SM_Man01",
                     "pos": [10, 0, 0.3],
                     "physics": True,
                     "role": "target",
@@ -558,7 +558,7 @@ class TestVerifierOnReferenceSpec(unittest.TestCase):
     """The reference scenario must pass the full verification; it is the baseline."""
 
     def test_reference_scenario_is_usable(self):
-        spec = load_spec(PROJECT_ROOT / "specs" / "fire_floor2.json")
+        spec = load_spec(PROJECT_ROOT / "specs" / "openuav_two_storey.json")
         result = verifier.verify(spec)
         self.assertTrue(result.solvable, f"unsolvable: {result.failures}")
         self.assertTrue(result.initially_occluded, "the target must start occluded")
@@ -566,14 +566,14 @@ class TestVerifierOnReferenceSpec(unittest.TestCase):
         self.assertTrue(result.usable)
 
     def test_reference_path_length_is_plausible(self):
-        spec = load_spec(PROJECT_ROOT / "specs" / "fire_floor2.json")
+        spec = load_spec(PROJECT_ROOT / "specs" / "openuav_two_storey.json")
         result = verifier.verify(spec)
         # Entering a doorway and climbing to the upper floor must cost distance.
         self.assertGreater(result.path_length_m, result.straight_distance_m * 1.2)
         self.assertLess(result.path_length_m, result.straight_distance_m * 4.0)
 
     def test_grid_metadata_is_populated(self):
-        spec = load_spec(PROJECT_ROOT / "specs" / "fire_floor2.json")
+        spec = load_spec(PROJECT_ROOT / "specs" / "openuav_two_storey.json")
         result = verifier.verify(spec)
         self.assertIn("resolution_m", result.grid_meta)
         self.assertIn("cells", result.grid_meta)

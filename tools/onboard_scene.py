@@ -2,7 +2,7 @@
 """Onboard a new simulator scene: verify it, profile it, and emit a first spec.
 
 This is the one command to run after starting any AirSim scene, whether it is
-OpenUAV, UAV-ON, or something else. It chains the two actions that always happen
+OpenUAV or another packaged map. It chains the two actions that always happen
 together when a scene is new:
 
     phase 1  probe    six checks; write a profile describing what the scene has
