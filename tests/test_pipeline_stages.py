@@ -185,6 +185,47 @@ class TestPipelineIsolation(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertEqual(json.loads(lines[1])["status"], "failed")
 
+    def test_payload_with_live_object_does_not_break_logging(self) -> None:
+        """A stage returning a client must not kill the run at write time.
+
+        Regression: the connect stage returned the AirSim client, and
+        json.dumps raised TypeError *after* the stage had passed.
+        """
+
+        class Live:
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pipe = Pipeline("unit", Path(tmp))
+            result = pipe.stage("connect", lambda: {"client": Live(), "port": 30001})
+            self.assertTrue(result.ok)
+            pipe.write()
+            lines = (Path(tmp) / "stages.jsonl").read_text(encoding="utf-8").strip().splitlines()
+            record = json.loads(lines[0])
+            self.assertEqual(record["status"], "passed")
+            self.assertEqual(record["payload"]["port"], 30001)
+            self.assertIn("Live", record["payload"]["client"])
+
+    def test_summary_survives_nested_unserialisable_payloads(self) -> None:
+        class ArrayLike:
+            """Stands in for a numpy array without importing numpy."""
+
+            def tolist(self):
+                return [0.0, 0.0, 0.0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pipe = Pipeline("unit", Path(tmp))
+            pipe.stage("metrics", lambda: {
+                "array": ArrayLike(),
+                "path": Path(tmp),
+                "nested": {"set": {1, 2}},
+            })
+            summary = pipe.summary()
+            self.assertEqual(summary["status"], "passed")
+            json.dumps(summary)  # must not raise
+            self.assertEqual(summary["stages"][0]["payload"]["array"], [0.0, 0.0, 0.0])
+            self.assertEqual(summary["stages"][0]["payload"]["nested"]["set"], [1, 2])
+
 
 # --------------------------------------------------------------------------- #
 # Spec conversion

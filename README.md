@@ -12,7 +12,7 @@ Turn a natural-language test request into a flyable, verifiable UAV scenario ins
 |---|---|---|
 | LLM | writes a scenario specification (JSON) from a request | `src/llm_compiler.py` |
 | Program | validates and geometrically verifies that specification | `src/verifier.py` |
-| Engine | instantiates the objects and renders the views | `src/scene_builder.py` |
+| Engine | instantiates the objects and renders the views | `scripts/scene_builder.py` |
 
 Model does **not** generate 3D meshes. Scenes are assembled from assets the simulator already ships with.
 
@@ -37,7 +37,9 @@ Project/
 │   └── check_llm.py             endpoint self-test
 ├── tools/                   environment tools
 │   ├── onboard_scene.py         verify a new scene, write its profile, emit a first spec
-│   ├── hello_uav.py             minimal flight check: take off, capture, land
+│   ├── main.py                  unified spec -> occupancy -> placement -> flight pipeline
+│   ├── navigation_task.py       route execution, collision checks and scoring
+│   ├── scene_builder.py         collision-aware target and obstacle placement
 │   └── calibrate_assets.py      measure real asset sizes
 ├── specs/                   scenario specifications
 ├── scenes/settings/         AirSim settings files

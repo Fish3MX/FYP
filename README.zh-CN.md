@@ -12,7 +12,7 @@
 |---|---|---|
 | 大模型 | 把需求写成一份场景规格书（JSON） | `src/llm_compiler.py` |
 | 程序 | 校验规格书，并做几何验证 | `src/verifier.py` |
-| 引擎 | 把物体真正生成到场景里，渲染出图 | `src/scene_builder.py` |
+| 引擎 | 把物体真正生成到场景里，渲染出图 | `scripts/scene_builder.py` |
 
 **模型不生成 3D 模型。** 场景由模拟器自带的资产拼装而成。
 
@@ -35,13 +35,14 @@ Project/
 │   ├── task_spec.py             任务规格校验（校验器）
 │   ├── scene_builder.py         安全放置：扫描既有实体、找空位、生成、回读
 │   ├── navigation_task.py       航线预检 + 多航点飞行 + 评分
-│   ├── scene_inventory.py       单独的场景实体导出与候选空地点
 │   ├── batch_compile.py         生成质量统计（接受率、失败类型）
 │   ├── inspect_run.py           图像统计 + 资产摘要
 │   └── check_llm.py             接口自检
 ├── tools/                   环境工具
 │   ├── onboard_scene.py         接入新场景：体检、写档案、生成最小规格
-│   ├── hello_uav.py             最小飞行自检：起飞、拍照、降落
+│   ├── main.py                  统一的规格、占用扫描、生成、飞行入口
+│   ├── navigation_task.py       航线执行、碰撞检测和评分
+│   ├── scene_builder.py         基于占用模型的目标和障碍物生成
 │   └── calibrate_assets.py      标定资产真实尺寸
 ├── specs/                   场景规格样本
 ├── scenes/settings/         AirSim 配置文件

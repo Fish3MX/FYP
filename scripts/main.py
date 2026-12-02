@@ -54,9 +54,11 @@ LOG = logging.getLogger("main")
 
 DEFAULT_CAMERAS = ("FrontCamera", "DownCamera", "LeftCamera", "RightCamera")
 
-# The occupancy model is not JSON-serialisable, so a stage cannot return it in
-# its payload. It is parked here for the stages that need it.
+# Live objects cannot travel through a stage payload, which is written to JSON.
+# The occupancy model and the AirSim client are parked here instead; stages
+# return only plain data.
 _OCCUPANCY: Dict[str, Any] = {}
+_CLIENT: Dict[str, Any] = {}
 
 
 def utc_stamp() -> str:
@@ -374,7 +376,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pipe.write()
         pipe.print_summary()
         return 1
-    client = connect_result.payload["client"]
+    client = _CLIENT["client"]
 
     # ---- 4. occupancy ----
     occupancy_result = pipe.stage("occupancy", lambda: scan_occupancy(client, out_dir))
@@ -464,9 +466,11 @@ def _assets_in(spec: Dict[str, Any]) -> List[str]:
 
 
 def _connect(args) -> Dict[str, Any]:
+    """Connect and return only plain data; the client is parked in _CLIENT."""
     client = make_client(args.host, args.port)
-    return {"client": client, "vehicles": list(client.listVehicles()),
-            "port": args.port}
+    vehicles = [str(v) for v in client.listVehicles()]
+    _CLIENT["client"] = client
+    return {"host": args.host, "port": args.port, "vehicles": vehicles}
 
 
 if __name__ == "__main__":

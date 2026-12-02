@@ -28,6 +28,33 @@ def _utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def jsonable(value: Any, *, _depth: int = 0) -> Any:
+    """Convert arbitrary stage payloads into something ``json`` can write.
+
+    Stage payloads are allowed to carry live objects (an AirSim client, a numpy
+    array, a Path). Recording a stage must never be the thing that kills the
+    pipeline, so unknown objects degrade to a type marker instead of raising.
+    """
+    if _depth > 8:
+        return "<nested too deep>"
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): jsonable(v, _depth=_depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [jsonable(v, _depth=_depth + 1) for v in value]
+    # numpy scalars/arrays expose tolist(); avoid importing numpy here.
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        try:
+            return jsonable(tolist(), _depth=_depth + 1)
+        except Exception:  # noqa: BLE001 - fall through to the type marker
+            pass
+    return f"<{type(value).__module__}.{type(value).__name__}>"
+
+
 @dataclass
 class StageResult:
     name: str
@@ -54,7 +81,7 @@ class StageResult:
             "duration_s": round(self.duration_s, 3),
         }
         if self.payload:
-            data["payload"] = self.payload
+            data["payload"] = jsonable(self.payload)
         if self.error:
             data["error_type"] = self.error_type
             data["error"] = self.error
@@ -113,11 +140,15 @@ class Pipeline:
 
     # ---------- reporting ----------
     def _append_log(self, result: StageResult) -> None:
+        """Append one record. Never raises: bookkeeping is not a pipeline stage."""
         try:
+            record = json.dumps(
+                result.to_dict(), ensure_ascii=False, default=repr
+            )
             with (self.out_dir / "stages.jsonl").open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(result.to_dict(), ensure_ascii=False) + "\n")
-        except OSError as exc:  # pragma: no cover - disk problem
-            LOG.warning("cannot append to stages.jsonl: %s", exc)
+                handle.write(record + "\n")
+        except Exception as exc:  # noqa: BLE001 - disk, encoding, anything
+            LOG.warning("cannot append to stages.jsonl (%s: %s)", type(exc).__name__, exc)
 
     def failed_stages(self) -> List[StageResult]:
         return [s for s in self.stages if s.status == "failed"]
