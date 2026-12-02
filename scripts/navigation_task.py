@@ -105,8 +105,13 @@ def run_task(
     limit = float(spec.get("success_condition", {}).get("target_distance_m", 1.0))
     max_duration = spec.get("success_condition", {}).get("max_duration_s")
 
-    route = spec.get("waypoints") or [target_entry["position"]]
-    route = [dict(point) for point in route]
+    # The builder may move a requested target to a free position.  The final
+    # leg must therefore end at the actual generated pose, otherwise the
+    # vehicle can reach the old requested coordinate while the evaluator
+    # measures distance to a different object.
+    requested_route = [dict(point) for point in (spec.get("waypoints") or [])]
+    route = requested_route or [dict(target_entry["position"])]
+    route[-1] = dict(target_entry["position"])
 
     result: Dict[str, Any] = {
         "status": "failed",
